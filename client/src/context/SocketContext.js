@@ -1,13 +1,17 @@
 import React, { createContext, useContext, useEffect, useState, useRef, useCallback } from 'react';
 import { io } from 'socket.io-client';
 import { useAuth } from './AuthContext';
+import { useTheme } from './ThemeContext';
 import { API_URL } from '../config';
 import { showNotification } from '../utils/notifications';
+import ToastNotification, { pushToast } from '../components/ToastNotification';
 
 const SocketContext = createContext(null);
 
 export function SocketProvider({ children }) {
   const { token, user } = useAuth();
+  const { themeName } = useTheme();
+  const isDark = themeName === 'dark';
   const [socket, setSocket] = useState(null);
   const [onlineUsers, setOnlineUsers] = useState(new Set());
   const [typingUsers, setTypingUsers] = useState({});
@@ -67,16 +71,20 @@ export function SocketProvider({ children }) {
         const isCurrentChat = message.chat_id?.toString() === activeChatIdRef.current?.toString();
         if (isTabFocused && isCurrentChat) return;
 
-        const chatName = message.username || 'Новое сообщение';
-        const body = message.message_type === 'image' ? `${chatName}: фото` : (message.content || 'Новое сообщение');
+        const body = message.message_type === 'image' ? `${message.username}: фото` : (message.content || 'Новое сообщение');
+        const title = message.username || 'Новое сообщение';
 
         showNotification({
-          title: message.chat_name || chatName,
+          title: message.chat_name || title,
           body: `${message.username}: ${body}`,
           tag: `chat-${message.chat_id}`,
-          onClick: () => {
-            window.focus();
-          }
+          onClick: () => { window.focus(); }
+        });
+
+        pushToast({
+          title,
+          body,
+          onClick: () => { window.focus(); }
         });
       });
 
@@ -97,6 +105,7 @@ export function SocketProvider({ children }) {
 
   return (
     <SocketContext.Provider value={{ socket, onlineUsers, typingUsers, emojiChanges, statusFrameChanges, activeChatId, setActiveChatId: handleSetActiveChatId }}>
+      <ToastNotification isDark={isDark} />
       {children}
     </SocketContext.Provider>
   );
