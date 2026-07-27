@@ -84,6 +84,9 @@ export default function ChatList() {
       if (Array.isArray(data)) {
         setChats(data);
         await cacheChats(data);
+        if (socket) {
+          data.forEach(chat => socket.emit('join_chat', chat.id));
+        }
       }
     } catch (error) {
       console.error('Error fetching chats:', error);

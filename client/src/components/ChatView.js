@@ -194,7 +194,6 @@ export default function ChatView({ chat, onBack, onShowProfile, onChatUpdated })
         socket.off('chat_renamed', handleChatRenamed);
         socket.off('member_removed', handleMemberRemoved);
         socket.off('reaction_updated', handleReactionUpdate);
-        socket.emit('leave_chat', chat.id);
       };
     }
   }, [socket, chat]);

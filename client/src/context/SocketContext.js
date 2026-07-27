@@ -30,7 +30,19 @@ export function SocketProvider({ children }) {
         auth: { token }
       });
 
-      newSocket.on('connect', () => console.log('Connected to server'));
+      newSocket.on('connect', () => {
+        console.log('Connected to server');
+        fetch(`${API_URL}/api/chats`, {
+          headers: { Authorization: `Bearer ${token}` }
+        })
+          .then(res => res.json())
+          .then(chats => {
+            if (Array.isArray(chats)) {
+              chats.forEach(chat => newSocket.emit('join_chat', chat.id));
+            }
+          })
+          .catch(() => {});
+      });
       newSocket.on('disconnect', () => console.log('Disconnected from server'));
 
       newSocket.on('user_online', ({ userId, online }) => {
