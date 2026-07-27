@@ -160,7 +160,7 @@ export default function ChatList() {
   const isDark = themeName === 'dark';
 
   return (
-    <div className={`flex h-screen ${isDark ? 'bg-dark-950' : 'bg-gray-50'}`}>
+    <div className={`flex h-dvh ${isDark ? 'bg-dark-950' : 'bg-gray-50'}`}>
       <div className={`${selectedChat ? 'hidden lg:flex' : 'flex'} flex-col w-full lg:w-96 ${isDark ? 'bg-dark-900 border-dark-800' : 'bg-white border-gray-200'} border-r`}>
         {/* Header */}
         <div className={`flex items-center justify-between px-3 sm:px-4 py-2.5 sm:py-3 border-b ${isDark ? 'border-dark-800' : 'border-gray-200'}`}>
