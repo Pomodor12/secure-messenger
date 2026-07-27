@@ -163,7 +163,7 @@ export default function ChatList() {
     <div className={`flex h-dvh ${isDark ? 'bg-dark-950' : 'bg-gray-50'}`}>
       <div className={`${selectedChat ? 'hidden lg:flex' : 'flex'} flex-col w-full lg:w-96 ${isDark ? 'bg-dark-900 border-dark-800' : 'bg-white border-gray-200'} border-r`}>
         {/* Header */}
-        <div className={`flex items-center justify-between px-3 sm:px-4 py-2.5 sm:py-3 border-b ${isDark ? 'border-dark-800' : 'border-gray-200'}`}>
+        <div className={`flex items-center justify-between px-3 sm:px-4 pt-[env(safe-area-inset-top)] pb-2.5 sm:pb-3 border-b ${isDark ? 'border-dark-800' : 'border-gray-200'}`}>
           <div className="flex items-center gap-2 sm:gap-3 cursor-pointer min-w-0" onClick={() => setViewProfileUserId(user.id)}>
             <div className="min-w-0">
               <h2 className={`font-semibold truncate text-sm sm:text-base ${isDark ? 'text-white' : 'text-gray-900'}`}>

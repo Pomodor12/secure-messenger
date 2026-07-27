@@ -299,7 +299,7 @@ export default function ChatView({ chat, onBack, onShowProfile, onChatUpdated })
   return (
     <div className={`flex flex-col h-dvh ${isDark ? 'bg-dark-950' : 'bg-gray-50'}`}>
       {/* Header */}
-      <div className={`sticky top-0 z-10 flex items-center gap-2 sm:gap-3 px-3 sm:px-4 py-2.5 sm:py-3 border-b ${isDark ? 'bg-dark-900 border-dark-800' : 'bg-white border-gray-200'}`}>
+      <div className={`sticky top-0 z-10 flex items-center gap-2 sm:gap-3 px-3 sm:px-4 pt-[env(safe-area-inset-top)] pb-2.5 sm:pb-3 border-b ${isDark ? 'bg-dark-900 border-dark-800' : 'bg-white border-gray-200'}`}>
         <button onClick={onBack} className={`flex-shrink-0 sm:hidden ${isDark ? 'text-dark-400 hover:text-white' : 'text-gray-500 hover:text-gray-900'}`}>
           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg>
         </button>
@@ -435,7 +435,7 @@ export default function ChatView({ chat, onBack, onShowProfile, onChatUpdated })
       )}
 
       {/* Input */}
-      <form onSubmit={handleSendMessage} className={`sticky bottom-0 z-10 p-2.5 sm:p-4 border-t ${isDark ? 'bg-dark-900 border-dark-800' : 'bg-white border-gray-200'}`}>
+      <form onSubmit={handleSendMessage} className={`sticky bottom-0 z-10 p-2.5 sm:p-4 pb-[calc(0.625rem+env(safe-area-inset-bottom))] border-t ${isDark ? 'bg-dark-900 border-dark-800' : 'bg-white border-gray-200'}`}>
         <div className="flex items-center gap-2 sm:gap-3">
           <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleImageSend} />
           <button type="button" onClick={() => fileInputRef.current?.click()} className={`flex-shrink-0 p-2 rounded-lg transition-colors ${isDark ? 'text-dark-400 hover:text-white hover:bg-dark-800' : 'text-gray-500 hover:text-gray-900 hover:bg-gray-100'}`}>
