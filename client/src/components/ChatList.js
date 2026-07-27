@@ -6,6 +6,7 @@ import { API_URL } from '../config';
 import { isDuplicateChat, sanitizeInput } from '../utils/helpers';
 import { getOrCreateKeyPair } from '../utils/crypto';
 import { saveChats as cacheChats, getChats as loadCachedChats } from '../utils/storage';
+import { requestNotificationPermission, getNotificationsEnabled, setNotificationsEnabled } from '../utils/notifications';
 import ChatView from './ChatView';
 import NewChatModal from './NewChatModal';
 import UserProfile from './UserProfile';
@@ -14,7 +15,7 @@ import PigeonLogo from './PigeonLogo';
 
 export default function ChatList() {
   const { user, token, logout } = useAuth();
-  const { socket, onlineUsers } = useSocket();
+  const { socket, onlineUsers, setActiveChatId } = useSocket();
   const { themeName, setThemeName, themes } = useTheme();
   const [chats, setChats] = useState([]);
   const [selectedChat, setSelectedChat] = useState(null);
@@ -25,6 +26,7 @@ export default function ChatList() {
   const [status, setStatus] = useState(user?.status || '');
   const [statusFrame, setStatusFrame] = useState(user?.status_frame || 'solid');
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [notificationsOn, setNotificationsOn] = useState(getNotificationsEnabled());
 
   useEffect(() => {
     (async () => {
@@ -32,6 +34,7 @@ export default function ChatList() {
       if (cached.length > 0) setChats(cached);
       fetchChats();
       getOrCreateKeyPair();
+      requestNotificationPermission();
     })();
   }, []);
 
@@ -40,7 +43,10 @@ export default function ChatList() {
 
     const handleChatDeleted = ({ chatId }) => {
       setChats(prev => prev.filter(c => c.id !== chatId));
-      setSelectedChat(prev => prev?.id === chatId ? null : prev);
+      setSelectedChat(prev => {
+        if (prev?.id === chatId) { setActiveChatId(null); return null; }
+        return prev;
+      });
     };
 
     const handleChatRenamed = ({ chatId, name }) => {
@@ -51,7 +57,10 @@ export default function ChatList() {
     const handleMemberRemoved = ({ chatId, userId }) => {
       if (userId === user.id) {
         setChats(prev => prev.filter(c => c.id !== chatId));
-        setSelectedChat(prev => prev?.id === chatId ? null : prev);
+        setSelectedChat(prev => {
+          if (prev?.id === chatId) { setActiveChatId(null); return null; }
+          return prev;
+        });
       }
     };
 
@@ -215,6 +224,21 @@ export default function ChatList() {
                 </button>
               </div>
             </div>
+            {/* Notifications toggle */}
+            <div className="mt-3">
+              <label className={`block text-sm font-medium mb-1 ${isDark ? 'text-dark-300' : 'text-gray-700'}`}>Уведомления</label>
+              <button
+                onClick={() => {
+                  const next = !notificationsOn;
+                  setNotificationsOn(next);
+                  setNotificationsEnabled(next);
+                  if (next) requestNotificationPermission();
+                }}
+                className={`w-full py-2 rounded-lg text-sm font-medium transition-colors ${notificationsOn ? 'bg-primary-600 text-white' : isDark ? 'bg-dark-700 text-dark-300 hover:bg-dark-600' : 'bg-gray-200 text-gray-600 hover:bg-gray-300'}`}
+              >
+                {notificationsOn ? 'Включены' : 'Выключены'}
+              </button>
+            </div>
           </div>
         )}
 
@@ -236,7 +260,7 @@ export default function ChatList() {
             </div>
           ) : (
             filteredChats.map(chat => (
-              <div key={chat.id} onClick={() => setSelectedChat(chat)} className={`chat-item flex items-center gap-2.5 sm:gap-3 px-3 sm:px-4 py-2.5 sm:py-3 cursor-pointer transition-colors ${selectedChat?.id === chat.id ? 'active' : ''} ${isDark ? 'hover:bg-dark-800' : 'hover:bg-gray-100'}`}>
+              <div key={chat.id} onClick={() => { setSelectedChat(chat); setActiveChatId(chat.id?.toString()); }} className={`chat-item flex items-center gap-2.5 sm:gap-3 px-3 sm:px-4 py-2.5 sm:py-3 cursor-pointer transition-colors ${selectedChat?.id === chat.id ? 'active' : ''} ${isDark ? 'hover:bg-dark-800' : 'hover:bg-gray-100'}`}>
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between">
                     <h3 className={`font-medium truncate ${isDark ? 'text-white' : 'text-gray-900'}`}>
@@ -256,12 +280,13 @@ export default function ChatList() {
         <div className="flex-1">
           <ChatView
             chat={selectedChat}
-            onBack={() => setSelectedChat(null)}
+            onBack={() => { setSelectedChat(null); setActiveChatId(null); }}
             onShowProfile={(uid) => setViewProfileUserId(uid)}
             onChatUpdated={(chatId, action, data) => {
               if (action === 'deleted') {
                 setChats(prev => prev.filter(c => c.id !== chatId));
                 setSelectedChat(null);
+                setActiveChatId(null);
               } else if (action === 'renamed') {
                 setChats(prev => prev.map(c => c.id === chatId ? { ...c, name: data } : c));
                 setSelectedChat(prev => prev?.id === chatId ? { ...prev, name: data } : prev);

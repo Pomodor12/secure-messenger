@@ -1,18 +1,24 @@
-import React, { createContext, useContext, useEffect, useState, useRef } from 'react';
+import React, { createContext, useContext, useEffect, useState, useRef, useCallback } from 'react';
 import { io } from 'socket.io-client';
 import { useAuth } from './AuthContext';
 import { API_URL } from '../config';
+import { showNotification } from '../utils/notifications';
 
 const SocketContext = createContext(null);
 
 export function SocketProvider({ children }) {
-  const { token } = useAuth();
+  const { token, user } = useAuth();
   const [socket, setSocket] = useState(null);
   const [onlineUsers, setOnlineUsers] = useState(new Set());
   const [typingUsers, setTypingUsers] = useState({});
   const [emojiChanges, setEmojiChanges] = useState({});
   const [statusFrameChanges, setStatusFrameChanges] = useState({});
+  const [activeChatId, setActiveChatId] = useState(null);
   const socketRef = useRef(null);
+
+  const handleSetActiveChatId = useCallback((chatId) => {
+    setActiveChatId(chatId);
+  }, []);
 
   useEffect(() => {
     if (token) {
@@ -55,6 +61,25 @@ export function SocketProvider({ children }) {
         setStatusFrameChanges(prev => ({ ...prev, [userId]: statusFrame }));
       });
 
+      newSocket.on('new_message', (message) => {
+        if (message.user_id === user?.id) return;
+        const isTabFocused = document.visibilityState === 'visible';
+        const isCurrentChat = message.chat_id?.toString() === activeChatIdRef.current?.toString();
+        if (isTabFocused && isCurrentChat) return;
+
+        const chatName = message.username || 'Новое сообщение';
+        const body = message.message_type === 'image' ? `${chatName}: фото` : (message.content || 'Новое сообщение');
+
+        showNotification({
+          title: message.chat_name || chatName,
+          body: `${message.username}: ${body}`,
+          tag: `chat-${message.chat_id}`,
+          onClick: () => {
+            window.focus();
+          }
+        });
+      });
+
       socketRef.current = newSocket;
       setSocket(newSocket);
 
@@ -63,10 +88,15 @@ export function SocketProvider({ children }) {
         socketRef.current = null;
       };
     }
-  }, [token]);
+  }, [token, user?.id]);
+
+  const activeChatIdRef = useRef(activeChatId);
+  useEffect(() => {
+    activeChatIdRef.current = activeChatId;
+  }, [activeChatId]);
 
   return (
-    <SocketContext.Provider value={{ socket, onlineUsers, typingUsers, emojiChanges, statusFrameChanges }}>
+    <SocketContext.Provider value={{ socket, onlineUsers, typingUsers, emojiChanges, statusFrameChanges, activeChatId, setActiveChatId: handleSetActiveChatId }}>
       {children}
     </SocketContext.Provider>
   );
