@@ -7,6 +7,7 @@ import { isDuplicateChat, sanitizeInput } from '../utils/helpers';
 import { getOrCreateKeyPair } from '../utils/crypto';
 import { saveChats as cacheChats, getChats as loadCachedChats } from '../utils/storage';
 import { requestNotificationPermission, getNotificationsEnabled, setNotificationsEnabled } from '../utils/notifications';
+import { subscribePush, unsubscribePush } from '../utils/push';
 import ChatView from './ChatView';
 import NewChatModal from './NewChatModal';
 import UserProfile from './UserProfile';
@@ -35,6 +36,7 @@ export default function ChatList() {
       fetchChats();
       getOrCreateKeyPair();
       requestNotificationPermission();
+      subscribePush(token);
     })();
   }, []);
 
@@ -235,7 +237,12 @@ export default function ChatList() {
                   const next = !notificationsOn;
                   setNotificationsOn(next);
                   setNotificationsEnabled(next);
-                  if (next) requestNotificationPermission();
+                  if (next) {
+                    requestNotificationPermission();
+                    subscribePush(token);
+                  } else {
+                    unsubscribePush(token);
+                  }
                 }}
                 className={`w-full py-2 rounded-lg text-sm font-medium transition-colors ${notificationsOn ? 'bg-primary-600 text-white' : isDark ? 'bg-dark-700 text-dark-300 hover:bg-dark-600' : 'bg-gray-200 text-gray-600 hover:bg-gray-300'}`}
               >

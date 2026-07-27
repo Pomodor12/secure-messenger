@@ -10,6 +10,7 @@ const path = require('path');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const crypto = require('crypto');
+const webpush = require('web-push');
 
 // --- Security: JWT Secret ---
 if (!process.env.JWT_SECRET || process.env.JWT_SECRET === 'default_secret_change_me_in_production') {
@@ -18,6 +19,17 @@ if (!process.env.JWT_SECRET || process.env.JWT_SECRET === 'default_secret_change
 }
 
 const ENCRYPTION_KEY = process.env.ENCRYPTION_KEY || crypto.randomBytes(32).toString('hex');
+
+// --- Web Push (VAPID) ---
+let VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY;
+let VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY;
+if (!VAPID_PUBLIC_KEY || !VAPID_PRIVATE_KEY) {
+  const vapidKeys = webpush.generateVAPIDKeys();
+  VAPID_PUBLIC_KEY = vapidKeys.publicKey;
+  VAPID_PRIVATE_KEY = vapidKeys.privateKey;
+  console.warn('WARNING: VAPID keys generated randomly. Set VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY env vars for persistence!');
+}
+webpush.setVapidDetails('mailto:admin@pigeon-messenger.app', VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
 
 // --- Security: CORS ---
 const allowedOrigins = process.env.ALLOWED_ORIGINS
@@ -55,6 +67,7 @@ app.use(helmet({
       objectSrc: ["'none'"],
       mediaSrc: ["'self'"],
       frameSrc: ["'none'"],
+      workerSrc: ["'self'", "blob:"],
     },
   },
   crossOriginEmbedderPolicy: false,
@@ -213,6 +226,18 @@ async function initDB() {
   } catch (e) {
     console.error('Migration error:', e.message);
   }
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+      endpoint TEXT NOT NULL,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      UNIQUE(user_id, endpoint)
+    )
+  `);
 
   console.log('Database initialized');
 }
@@ -387,6 +412,63 @@ app.put('/api/auth/public-key', authenticateToken, async (req, res) => {
     res.status(500).json({ error: 'Ошибка сервера' });
   }
 });
+
+// --- Push Notifications ---
+app.get('/api/push/vapid-key', authenticateToken, (req, res) => {
+  res.json({ publicKey: VAPID_PUBLIC_KEY });
+});
+
+app.post('/api/push/subscribe', authenticateToken, async (req, res) => {
+  const { endpoint, p256dh, auth } = req.body;
+  if (!endpoint || !p256dh || !auth) {
+    return res.status(400).json({ error: 'Неверная подписка' });
+  }
+  try {
+    await pool.query(
+      `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (user_id, endpoint) DO UPDATE SET p256dh = $3, auth = $4`,
+      [req.user.id, endpoint, p256dh, auth]
+    );
+    res.json({ message: 'Подписка сохранена' });
+  } catch (err) {
+    console.error('Push subscribe error:', err);
+    res.status(500).json({ error: 'Ошибка сервера' });
+  }
+});
+
+app.delete('/api/push/subscribe', authenticateToken, async (req, res) => {
+  try {
+    await pool.query('DELETE FROM push_subscriptions WHERE user_id = $1', [req.user.id]);
+    res.json({ message: 'Подписки удалены' });
+  } catch (err) {
+    res.status(500).json({ error: 'Ошибка сервера' });
+  }
+});
+
+async function sendPushNotification(userId, title, body, url) {
+  try {
+    const { rows } = await pool.query(
+      'SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = $1',
+      [userId]
+    );
+    const payload = JSON.stringify({ title, body, url });
+    for (const sub of rows) {
+      try {
+        await webpush.sendNotification(
+          { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
+          payload
+        );
+      } catch (err) {
+        if (err.statusCode === 404 || err.statusCode === 410) {
+          await pool.query('DELETE FROM push_subscriptions WHERE endpoint = $1', [sub.endpoint]);
+        }
+      }
+    }
+  } catch (err) {
+    console.error('sendPushNotification error:', err.message);
+  }
+}
 
 // --- User Endpoints ---
 app.get('/api/users', authenticateToken, apiLimiter, async (req, res) => {
@@ -831,6 +913,15 @@ io.on('connection', (socket) => {
         emoji: user.emoji,
         reply_to_data: replyData
       });
+
+      const { rows: memberIds } = await pool.query(
+        'SELECT user_id FROM chat_members WHERE chat_id = $1 AND user_id != $2',
+        [chatId, socket.user.id]
+      );
+      const pushBody = messageType === 'image' ? `${user.username}: фото` : content.slice(0, 200);
+      for (const m of memberIds) {
+        sendPushNotification(m.user_id, user.username, pushBody, `/chat/${chatId}`);
+      }
     } catch (err) {
       console.error(err);
     }
