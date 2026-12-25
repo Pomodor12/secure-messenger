@@ -24,7 +24,7 @@ export default function UserProfile({ userId, onClose }) {
 
   const isOwn = currentUser?.id === userId;
   const isOnline = onlineUsers.has(userId);
-  const userEmoji = emojiChanges[userId] || profile?.emoji || '🕊️';
+  const userEmoji = emojiChanges[userId] || profile?.emoji || '🐸';
 
   const panelBg = isDark ? 'bg-dark-900 border-dark-800' : 'bg-white border-gray-200';
   const textColor = isDark ? 'text-white' : 'text-gray-900';
@@ -58,7 +58,7 @@ export default function UserProfile({ userId, onClose }) {
 
             <div className={`w-full rounded-xl p-4 mt-2 ${cardBg}`}>
               <p className={`text-xs mb-1 ${mutedText}`}>Статус</p>
-              <p className={`text-sm ${isDark ? 'text-dark-200' : 'text-gray-700'}`}>{profile.status || 'Общаюсь голубями'}</p>
+              <p className={`text-sm ${isDark ? 'text-dark-200' : 'text-gray-700'}`}>{profile.status || 'Общаюсь в FROGy'}</p>
             </div>
 
             <div className={`w-full mt-3 rounded-xl p-4 ${cardBg}`}>

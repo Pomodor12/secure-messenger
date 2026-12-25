@@ -1,13 +1,13 @@
 self.addEventListener('push', function(event) {
-  let data = { title: 'Голуби', body: 'Новое сообщение' };
+  let data = { title: 'FROGy', body: 'Новое сообщение' };
   try {
     data = event.data.json();
   } catch (e) {}
 
   const options = {
     body: data.body,
-    icon: '/favicon.ico',
-    badge: '/favicon.ico',
+    icon: '/icon-96.png',
+    badge: '/icon-96.png',
     vibrate: [200, 100, 200],
     tag: data.tag || 'pigeon-push',
     renotify: true,

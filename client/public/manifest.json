@@ -1,13 +1,16 @@
 {
-  "name": "Голуби",
-  "short_name": "Голуби",
-  "description": "Зашифрованный мессенджер",
+  "name": "FROGy",
+  "short_name": "FROGy",
+  "description": "Мессенджер для общения",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0f172a",
   "theme_color": "#22c55e",
   "orientation": "portrait-primary",
-  "categories": ["social", "communication"],
+  "categories": [
+    "social",
+    "communication"
+  ],
   "icons": [
     {
       "src": "/icon-48.png",

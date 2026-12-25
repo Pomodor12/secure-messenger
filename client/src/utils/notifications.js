@@ -34,7 +34,7 @@ export function showNotification({ title, body, icon, tag, onClick }) {
 
   const notification = new Notification(title, {
     body,
-    icon: icon || '/favicon.ico',
+    icon: icon || '/icon-96.png',
     tag: tag || 'pigeon-message',
     renotify: true,
     silent: false,

@@ -1,6 +1,6 @@
-# Secure Messenger
+# FROGy
 
-End-to-end encrypted messaging application with features similar to Telegram.
+Messaging application (staging candidate). The current server can read message content; end-to-end encryption is not verified. See TIMEWEB.md for safe staging and data migration before production.
 
 ## Features
 
@@ -13,19 +13,19 @@ End-to-end encrypted messaging application with features similar to Telegram.
 - User search
 - Profile customization (status, avatar)
 - Dark theme UI
-- E2E encryption support
+- Server-side encryption at rest; E2E not verified
 
 ## Tech Stack
 
 - **Frontend**: React, Tailwind CSS, Socket.io Client
-- **Backend**: Node.js, Express, Socket.io, SQLite
+- **Backend**: Node.js, Express, Socket.io, PostgreSQL
 - **Auth**: JWT (JSON Web Tokens), bcryptjs
 
 ## Quick Start
 
 ### Prerequisites
 
-- Node.js 16+ installed
+- Node.js 22+ installed
 - npm or yarn
 
 ### Installation

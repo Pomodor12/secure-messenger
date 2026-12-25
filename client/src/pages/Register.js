@@ -35,10 +35,10 @@ export default function Register({ onSwitch }) {
       <div className="w-full max-w-md">
         <div className="text-center mb-8">
           <div className="mx-auto mb-4">
-            <PigeonLogo size={80} />
+            <PigeonLogo size={112} className="mx-auto" />
           </div>
-          <h1 className={`text-2xl font-bold ${isDark ? 'text-white' : 'text-gray-900'}`}>Голуби</h1>
-          <p className={`mt-1 ${isDark ? 'text-dark-400' : 'text-gray-500'}`}>Создайте зашифрованный аккаунт</p>
+          <h1 className={`text-2xl font-bold ${isDark ? 'text-white' : 'text-gray-900'}`}>FROGy</h1>
+          <p className={`mt-1 ${isDark ? 'text-dark-400' : 'text-gray-500'}`}>Создайте аккаунт</p>
         </div>
 
         <form onSubmit={handleSubmit} className={`${isDark ? 'bg-dark-900 border-dark-800' : 'bg-white border-gray-200'} rounded-2xl p-6 shadow-xl border`}>

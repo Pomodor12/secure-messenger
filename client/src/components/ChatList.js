@@ -165,6 +165,7 @@ export default function ChatList() {
         {/* Header */}
         <div className={`flex items-center justify-between px-3 sm:px-4 pt-[env(safe-area-inset-top)] pb-2.5 sm:pb-3 border-b ${isDark ? 'border-dark-800' : 'border-gray-200'}`}>
           <div className="flex items-center gap-2 sm:gap-3 cursor-pointer min-w-0" onClick={() => setViewProfileUserId(user.id)}>
+            <PigeonLogo size={36} className="flex-shrink-0" />
             <div className="min-w-0">
               <h2 className={`font-semibold truncate text-sm sm:text-base ${isDark ? 'text-white' : 'text-gray-900'}`}>
                 {user?.username}
@@ -308,8 +309,8 @@ export default function ChatList() {
         <div className={`hidden lg:flex flex-1 items-center justify-center ${isDark ? 'bg-dark-950' : 'bg-gray-50'}`}>
           <div className={`text-center px-4 ${isDark ? 'text-dark-500' : 'text-gray-400'}`}>
             <PigeonLogo size={96} className="mx-auto mb-4 opacity-50" />
-            <h2 className="text-xl font-semibold">Голуби</h2>
-            <p className="mt-2 text-sm">Зашифрованный обмен сообщениями</p>
+            <h2 className="text-xl font-semibold">FROGy</h2>
+            <p className="mt-2 text-sm">Общайтесь с друзьями</p>
             <p className={`mt-1 text-xs ${isDark ? 'text-dark-600' : 'text-gray-400'}`}>Выберите чат или начните новый разговор</p>
           </div>
         </div>

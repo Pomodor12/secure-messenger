@@ -174,7 +174,7 @@ async function initDB() {
       password TEXT NOT NULL,
       emoji TEXT DEFAULT NULL,
       public_key TEXT DEFAULT NULL,
-      status TEXT DEFAULT 'Общаюсь голубями',
+      status TEXT DEFAULT 'Общаюсь в FROGy',
       status_frame TEXT DEFAULT 'solid',
       created_at TIMESTAMPTZ DEFAULT NOW()
     )
@@ -312,7 +312,7 @@ app.post('/api/auth/register', authLimiter, async (req, res) => {
     }
     const hashedPassword = await bcrypt.hash(password, 12);
     const { rows } = await pool.query(
-      'INSERT INTO users (username, password) VALUES ($1, $2) RETURNING id',
+      "INSERT INTO users (username, password, status) VALUES ($1, $2, 'Общаюсь в FROGy') RETURNING id",
       [username, hashedPassword]
     );
     const userId = rows[0].id;
