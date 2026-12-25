@@ -24,4 +24,19 @@ for(const q of ['sslmode=disable','sslmode=no-verify','sslmode=require&sslmode=d
  assert(validate({...env,DATABASE_URL:env.DATABASE_URL+'?'+q}).length);
 }
 assert(validate({...neonEnv,PG_TLS_MODE:'private-network'}).length);
-console.log('PASS production configuration and Neon URL/TLS checks (synthetic secrets)');
+const {resolveSecrets,FIELDS}=require('./deploy-secrets.cjs');
+const fresh={...neonEnv,FROGY_MASTER_KEY:'0123456789abcdef'.repeat(4)};
+for(const name of FIELDS) delete fresh[name];
+assert.deepEqual(validate(fresh),[]);
+const k1=resolveSecrets(fresh), k2=resolveSecrets(fresh);
+for(const name of FIELDS) assert.equal(k1[name],k2[name]);
+assert.notEqual(k1.ENCRYPTION_KEY,k1.JWT_SECRET.slice(0,64));
+const different=resolveSecrets({...fresh,FROGY_MASTER_KEY:'1234567890abcdef'.repeat(4)});
+assert.notEqual(different.ENCRYPTION_KEY,k1.ENCRYPTION_KEY);
+assert(validate({...fresh,FROGY_MASTER_KEY:'weak'}).length);
+assert(validate({...fresh,ENCRYPTION_KEY:env.ENCRYPTION_KEY}).length);
+const curve=require('crypto').createECDH('prime256v1');
+curve.setPrivateKey(Buffer.from(k1.VAPID_PRIVATE_KEY,'base64url'));
+assert.equal(curve.getPublicKey(null,'uncompressed').toString('base64url'), k1.VAPID_PUBLIC_KEY);
+require('web-push').setVapidDetails('mailto:test@example.com',k1.VAPID_PUBLIC_KEY,k1.VAPID_PRIVATE_KEY);
+console.log('PASS production configuration, Neon URL/TLS and persistent separated master keys (synthetic secrets)');

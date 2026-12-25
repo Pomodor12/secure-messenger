@@ -14,6 +14,9 @@ const webpush = require('web-push');
 const {validSubscription} = require('./push-policy.cjs');
 
 // --- Security: JWT Secret ---
+const {resolveSecrets, FIELDS}=require('./deploy-secrets.cjs');
+const persistentSecrets=resolveSecrets(process.env);
+for (const name of FIELDS) if (persistentSecrets[name]) process.env[name]=persistentSecrets[name];
 if (!process.env.JWT_SECRET || process.env.JWT_SECRET === 'default_secret_change_me_in_production') {
   process.env.JWT_SECRET = crypto.randomBytes(64).toString('hex');
   console.warn('WARNING: JWT_SECRET was not set. Generated random secret. Set JWT_SECRET env var for persistence!');

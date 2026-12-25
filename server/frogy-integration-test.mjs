@@ -16,6 +16,10 @@ const url=new URL(databaseUrl);
 assert(['127.0.0.1','localhost','[::1]'].includes(url.hostname),'Test database must be local');
 const port=process.env.FROGY_TEST_PORT||'34091';
 const env={...process.env,NODE_ENV:'production',PORT:port,DATABASE_URL:databaseUrl,PG_TLS_MODE:'private-network',JWT_SECRET:'test-'.repeat(12),ENCRYPTION_KEY:'a'.repeat(64),VAPID_PUBLIC_KEY:publicKey,VAPID_PRIVATE_KEY:privateKey,ALLOWED_ORIGINS:'https://test.example'};
+if (process.env.FROGY_TEST_KEY_MODE==='master') {
+  env.FROGY_MASTER_KEY='b'.repeat(64);
+  for(const name of ['JWT_SECRET','ENCRYPTION_KEY','VAPID_PUBLIC_KEY','VAPID_PRIVATE_KEY']) delete env[name];
+}
 const base='http://127.0.0.1:'+port;
 let app;const sockets=[];
 async function start(){

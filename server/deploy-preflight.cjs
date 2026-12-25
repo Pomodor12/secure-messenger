@@ -2,6 +2,7 @@
 
 function validate(env) {
   const errors = [];
+  try { env=require('./deploy-secrets.cjs').resolveSecrets(env); } catch (e) { errors.push(e.message); }
   try { require('./database-config.cjs').databaseConfig(env); } catch (e) { errors.push(e.message); }
   if (!env.JWT_SECRET || env.JWT_SECRET.length < 32 || env.JWT_SECRET === 'default_secret_change_me_in_production') {
     errors.push('JWT_SECRET must be a persistent secret of at least 32 characters');

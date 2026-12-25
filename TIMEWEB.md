@@ -9,7 +9,8 @@ This branch is for a controlled staging deployment, not a production security ce
 - Configure runtime environment variables in Timeweb, never in the repository:
   - `DATABASE_URL`: connection URI for the intended database with percent-encoded credentials; Neon Connect URLs with `sslmode=require&channel_binding=require` are accepted; the server normalizes these to explicit certificate verification and enables PostgreSQL SCRAM channel binding when offered. Other query options are rejected.
   - `PG_TLS_MODE=verify-full` (default), and `PG_TLS_CA`: provider CA PEM if needed. `private-network` is only for a verified private local network where non-TLS database connections are permitted.
-  - `JWT_SECRET`: persistent strong key, 32+ characters.
+  - **Fresh installation only:** set `FROGY_MASTER_KEY` to a cryptographically generated 32-byte random seed encoded as 64 hex characters. Back it up privately and never change it after creating accounts. The versioned HKDF derivation supplies distinct JWT, AES-GCM, and VAPID keys. Do not mix it with the following individual keys. Existing installations must keep their original keys.
+  - `JWT_SECRET`: persistent strong key, 32+ characters (individual key mode).
   - `ENCRYPTION_KEY`: persistent 64 hex characters (32 bytes).
   - `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`: existing matching Web Push keys or a newly generated pair for an empty staging service.
   - `ALLOWED_ORIGINS`: exact HTTPS origin(s) assigned to the app (no path or trailing slash).
