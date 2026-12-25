@@ -33,18 +33,20 @@ webpush.setVapidDetails('mailto:admin@pigeon-messenger.app', VAPID_PUBLIC_KEY, V
 
 // --- Security: CORS ---
 const allowedOrigins = process.env.ALLOWED_ORIGINS
-  ? process.env.ALLOWED_ORIGINS.split(',')
+  ? process.env.ALLOWED_ORIGINS.split(',').map(origin => origin.trim())
   : ['http://localhost:3000', 'http://localhost:3001'];
 
 const corsOptions = {
   origin: function (origin, callback) {
     if (!origin) return callback(null, true);
     if (allowedOrigins.includes(origin)) return callback(null, true);
-    try {
-      const { hostname } = require('url').parse(origin);
-      if (hostname === 'localhost' || hostname === '127.0.0.1') return callback(null, true);
-    } catch (e) {}
-    callback(null, true);
+    if (process.env.NODE_ENV !== 'production') {
+      try {
+        const { hostname } = require('url').parse(origin);
+        if (hostname === 'localhost' || hostname === '127.0.0.1') return callback(null, true);
+      } catch (e) {}
+    }
+    callback(null, false);
   },
   credentials: true,
 };
@@ -52,7 +54,14 @@ const corsOptions = {
 const app = express();
 app.set('trust proxy', 1);
 const server = http.createServer(app);
-const io = new Server(server, { cors: corsOptions });
+const io = new Server(server, {
+  cors: corsOptions,
+  allowRequest: (req, callback) => {
+    const origin = req.headers.origin;
+    if (process.env.NODE_ENV !== 'production' || !origin || allowedOrigins.includes(origin)) return callback(null, true);
+    callback(null, false);
+  },
+});
 
 // --- Security: Helmet ---
 app.use(helmet({
@@ -151,9 +160,10 @@ app.get('/health', (req, res) => res.json({ status: 'ok' }));
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: process.env.DATABASE_URL && process.env.DATABASE_URL.includes('railway')
-    ? { rejectUnauthorized: false }
-    : false,
+  ssl: process.env.PG_TLS_MODE === 'private-network' ? false
+    : process.env.PG_TLS_MODE === 'verify-full' || process.env.NODE_ENV === 'production'
+      ? { rejectUnauthorized: true, ...(process.env.PG_TLS_CA ? { ca: process.env.PG_TLS_CA } : {}) }
+      : false,
 });
 
 async function initDB() {
@@ -722,7 +732,7 @@ app.get('/api/chats/:chatId/messages', authenticateToken, requireChatMember, asy
              rm.content AS reply_content, ru.username AS reply_username
       FROM messages m
       JOIN users u ON m.user_id = u.id
-      LEFT JOIN messages rm ON m.reply_to = rm.id
+      LEFT JOIN messages rm ON m.reply_to = rm.id AND rm.chat_id = m.chat_id
       LEFT JOIN users ru ON rm.user_id = ru.id
       WHERE m.chat_id = $1
     `;
@@ -775,7 +785,7 @@ app.get('/api/chats/:chatId/messages', authenticateToken, requireChatMember, asy
   }
 });
 
-app.delete('/api/chats/:chatId/messages/:messageId', authenticateToken, async (req, res) => {
+app.delete('/api/chats/:chatId/messages/:messageId', authenticateToken, requireChatMember, async (req, res) => {
   const messageId = parseInt(req.params.messageId);
   if (!messageId) return res.status(400).json({ error: 'Неверный ID' });
 
@@ -866,7 +876,14 @@ io.on('connection', (socket) => {
       if (memberRows.length === 0) return;
 
       const encrypted = encryptServer(content);
-      const safeReplyTo = replyTo ? parseInt(replyTo) : null;
+      let safeReplyTo = null;
+      if (replyTo) {
+        const candidate = Number(replyTo);
+        if (!Number.isSafeInteger(candidate) || candidate < 1) return;
+        const { rows } = await pool.query('SELECT id FROM messages WHERE id = $1 AND chat_id = $2', [candidate, chatId]);
+        if (!rows.length) return;
+        safeReplyTo = candidate;
+      }
 
       const { rows: msgRows } = await pool.query(
         `INSERT INTO messages (chat_id, user_id, content, content_encrypted, content_iv, content_tag, encrypted_content, iv, message_type, reply_to)
@@ -892,8 +909,8 @@ io.on('connection', (socket) => {
       let replyData = null;
       if (safeReplyTo) {
         const { rows: replyRows } = await pool.query(
-          'SELECT m.id, m.content, m.content_encrypted, m.content_iv, m.content_tag, u.username FROM messages m JOIN users u ON m.user_id = u.id WHERE m.id = $1',
-          [safeReplyTo]
+          'SELECT m.id, m.content, m.content_encrypted, m.content_iv, m.content_tag, u.username FROM messages m JOIN users u ON m.user_id = u.id WHERE m.id = $1 AND m.chat_id = $2',
+          [safeReplyTo, chatId]
         );
         if (replyRows.length > 0) {
           const rm = replyRows[0];
@@ -918,7 +935,7 @@ io.on('connection', (socket) => {
         'SELECT user_id FROM chat_members WHERE chat_id = $1 AND user_id != $2',
         [chatId, socket.user.id]
       );
-      const pushBody = messageType === 'image' ? `${user.username}: фото` : content.slice(0, 200);
+      const pushBody = messageType === 'image' ? 'Новое фото' : 'Новое сообщение';
       for (const m of memberIds) {
         sendPushNotification(m.user_id, user.username, pushBody, `/chat/${chatId}`);
       }
