@@ -1,0 +1,11 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { validate } = require('./deploy-preflight.cjs');
+const { publicKey, privateKey } = require('web-push').generateVAPIDKeys();
+const env = { DATABASE_URL:'postgres://test:dummy@db.local/test', JWT_SECRET:'x'.repeat(64), ENCRYPTION_KEY:'a'.repeat(64), VAPID_PUBLIC_KEY:publicKey, VAPID_PRIVATE_KEY:privateKey, ALLOWED_ORIGINS:'https://test.example', PG_TLS_MODE:'verify-full' };
+assert.deepEqual(validate(env), []);
+assert(validate({}).length >= 5);
+assert(validate({...env, DATABASE_URL:env.DATABASE_URL+'?sslmode=disable'}).length);
+assert(validate({...env, ALLOWED_ORIGINS:'http://test.example'}).length);
+assert(validate({...env, ENCRYPTION_KEY:'bad'}).length);
+console.log('PASS production configuration checks (synthetic secrets)');
