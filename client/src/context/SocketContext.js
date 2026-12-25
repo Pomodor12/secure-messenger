@@ -43,7 +43,7 @@ export function SocketProvider({ children }) {
           })
           .catch(() => {});
       });
-      newSocket.on('disconnect', () => console.log('Disconnected from server'));
+      newSocket.on('disconnect', () => { setOnlineUsers(new Set()); setTypingUsers({}); });
 
       newSocket.on('user_online', ({ userId, online }) => {
         setOnlineUsers(prev => {
@@ -87,8 +87,8 @@ export function SocketProvider({ children }) {
         const title = message.username || 'Новое сообщение';
 
         showNotification({
-          title: message.chat_name || title,
-          body: `${message.username}: ${body}`,
+          title: 'FROGy',
+          body: 'Новое сообщение',
           tag: `chat-${message.chat_id}`,
           onClick: () => { window.focus(); }
         });

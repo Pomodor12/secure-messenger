@@ -11,6 +11,7 @@ const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const crypto = require('crypto');
 const webpush = require('web-push');
+const {validSubscription} = require('./push-policy.cjs');
 
 // --- Security: JWT Secret ---
 if (!process.env.JWT_SECRET || process.env.JWT_SECRET === 'default_secret_change_me_in_production') {
@@ -237,6 +238,11 @@ async function initDB() {
     console.error('Migration error:', e.message);
   }
 
+  await pool.query('ALTER TABLE messages ADD COLUMN IF NOT EXISTS client_message_id UUID');
+  await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS messages_client_id ON messages(chat_id, user_id, client_message_id)');
+  await pool.query('CREATE INDEX IF NOT EXISTS messages_chat_created ON messages(chat_id, created_at DESC, id DESC)');
+  await pool.query('CREATE INDEX IF NOT EXISTS chat_members_user ON chat_members(user_id, chat_id)');
+
   await pool.query(`
     CREATE TABLE IF NOT EXISTS push_subscriptions (
       id SERIAL PRIMARY KEY,
@@ -253,6 +259,28 @@ async function initDB() {
 }
 
 const onlineUsers = new Map();
+const userRoom = id => `user_${id}`;
+const positiveId = value => {
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  if (!/^\d+$/.test(String(value))) return null;
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 && id <= 2147483647 ? id : null;
+};
+async function chatMemberIds(chatId) {
+  const { rows } = await pool.query('SELECT user_id FROM chat_members WHERE chat_id = $1', [chatId]);
+  return rows.map(row => row.user_id);
+}
+function emitToUsers(ids, event, data) {
+  const rooms = [...new Set(ids)].map(userRoom);
+  if (rooms.length) io.to(rooms).emit(event, data);
+}
+async function emitToMembers(chatId, event, data, extraIds = []) {
+  emitToUsers([...(await chatMemberIds(chatId)), ...extraIds], event, data);
+}
+async function isMember(chatId, userId) {
+  const {rows} = await pool.query('SELECT 1 FROM chat_members WHERE chat_id = $1 AND user_id = $2', [chatId,userId]);
+  return rows.length > 0;
+}
 const failedLogins = new Map();
 
 // --- Auth Middleware ---
@@ -430,26 +458,32 @@ app.get('/api/push/vapid-key', authenticateToken, (req, res) => {
 
 app.post('/api/push/subscribe', authenticateToken, async (req, res) => {
   const { endpoint, p256dh, auth } = req.body;
-  if (!endpoint || !p256dh || !auth) {
+  if (!validSubscription({endpoint, p256dh, auth})) {
     return res.status(400).json({ error: 'Неверная подписка' });
   }
+  let db;
   try {
-    await pool.query(
-      `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (user_id, endpoint) DO UPDATE SET p256dh = $3, auth = $4`,
-      [req.user.id, endpoint, p256dh, auth]
-    );
-    res.json({ message: 'Подписка сохранена' });
+    db=await pool.connect(); await db.query('BEGIN');
+    // Bind one browser endpoint to the current account, serialised per endpoint.
+    await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',[endpoint]);
+    await db.query('DELETE FROM push_subscriptions WHERE endpoint=$1 AND user_id<>$2',[endpoint,req.user.id]);
+    await db.query(`INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
+       VALUES ($1,$2,$3,$4)
+       ON CONFLICT (user_id, endpoint) DO UPDATE SET p256dh=$3, auth=$4`,[req.user.id,endpoint,p256dh,auth]);
+    await db.query('COMMIT');
+    res.json({message:'Подписка сохранена'});
   } catch (err) {
-    console.error('Push subscribe error:', err);
-    res.status(500).json({ error: 'Ошибка сервера' });
-  }
+    await db?.query('ROLLBACK').catch(()=>{});
+    console.error('Push subscribe error:',err.code||'unknown');
+    res.status(500).json({error:'Ошибка сервера'});
+  } finally {db?.release();}
 });
 
 app.delete('/api/push/subscribe', authenticateToken, async (req, res) => {
   try {
-    await pool.query('DELETE FROM push_subscriptions WHERE user_id = $1', [req.user.id]);
+    const endpoint = req.body?.endpoint;
+    if (typeof endpoint !== 'string' || endpoint.length > 2048) return res.status(400).json({error:'Укажите endpoint'});
+    await pool.query('DELETE FROM push_subscriptions WHERE user_id = $1 AND endpoint = $2', [req.user.id,endpoint]);
     res.json({ message: 'Подписки удалены' });
   } catch (err) {
     res.status(500).json({ error: 'Ошибка сервера' });
@@ -465,18 +499,19 @@ async function sendPushNotification(userId, title, body, url) {
     const payload = JSON.stringify({ title, body, url });
     for (const sub of rows) {
       try {
+        if (!validSubscription(sub)) continue;
         await webpush.sendNotification(
           { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
           payload
         );
       } catch (err) {
         if (err.statusCode === 404 || err.statusCode === 410) {
-          await pool.query('DELETE FROM push_subscriptions WHERE endpoint = $1', [sub.endpoint]);
+          await pool.query('DELETE FROM push_subscriptions WHERE endpoint = $1 AND user_id = $2', [sub.endpoint, userId]);
         }
       }
     }
   } catch (err) {
-    console.error('sendPushNotification error:', err.message);
+    console.error('sendPushNotification error:', err.code || 'unknown');
   }
 }
 
@@ -643,25 +678,27 @@ app.delete('/api/chats/:chatId/members/:userId', authenticateToken, async (req, 
     if (!chat) return res.status(404).json({ error: 'Чат не найден' });
     if (!chat.is_group) return res.status(400).json({ error: 'Нельзя удалять из личного чата' });
 
-    const targetUserId = parseInt(req.params.userId);
+    const targetUserId = positiveId(req.params.userId);
+    if (!targetUserId) return res.status(400).json({error: 'Неверный ID'});
+    if (!await isMember(req.params.chatId, req.user.id)) return res.status(403).json({error: 'Вы не участник этого чата'});
     const isLeaving = targetUserId === req.user.id;
 
     if (!isLeaving && chat.created_by !== req.user.id) {
       return res.status(403).json({ error: 'Только создатель может удалять участников' });
     }
-    if (chat.created_by === targetUserId && !isLeaving) {
+    if (chat.created_by === targetUserId) {
       return res.status(403).json({ error: 'Нельзя удалить создателя' });
     }
 
     await pool.query('DELETE FROM chat_members WHERE chat_id = $1 AND user_id = $2', [req.params.chatId, targetUserId]);
-    io.to(`chat_${req.params.chatId}`).emit('member_removed', { chatId: parseInt(req.params.chatId), userId: targetUserId });
+    await emitToMembers(req.params.chatId, 'member_removed', { chatId: parseInt(req.params.chatId), userId: targetUserId }, [targetUserId]);
     res.json({ message: isLeaving ? 'Вы вышли из группы' : 'Участник удалён' });
   } catch (err) {
     res.status(500).json({ error: 'Ошибка сервера' });
   }
 });
 
-app.post('/api/chats/:chatId/leave', authenticateToken, async (req, res) => {
+app.post('/api/chats/:chatId/leave', authenticateToken, requireChatMember, async (req, res) => {
   try {
     const { rows: chatRows } = await pool.query('SELECT is_group, created_by FROM chats WHERE id = $1', [req.params.chatId]);
     const chat = chatRows[0];
@@ -671,7 +708,7 @@ app.post('/api/chats/:chatId/leave', authenticateToken, async (req, res) => {
       return res.status(400).json({ error: 'Создатель не может выйти. Удалите группу.' });
     }
     await pool.query('DELETE FROM chat_members WHERE chat_id = $1 AND user_id = $2', [req.params.chatId, req.user.id]);
-    io.to(`chat_${req.params.chatId}`).emit('member_removed', { chatId: parseInt(req.params.chatId), userId: req.user.id });
+    await emitToMembers(req.params.chatId, 'member_removed', { chatId: parseInt(req.params.chatId), userId: req.user.id }, [req.user.id]);
     res.json({ message: 'Вы вышли из группы' });
   } catch (err) {
     res.status(500).json({ error: 'Ошибка сервера' });
@@ -684,7 +721,7 @@ app.put('/api/chats/:chatId', authenticateToken, requireGroupCreator, async (req
   const safeName = sanitize(name.trim()).slice(0, 100);
   try {
     await pool.query('UPDATE chats SET name = $1 WHERE id = $2', [safeName, req.params.chatId]);
-    io.to(`chat_${req.params.chatId}`).emit('chat_renamed', { chatId: parseInt(req.params.chatId), name: safeName });
+    await emitToMembers(req.params.chatId, 'chat_renamed', { chatId: parseInt(req.params.chatId), name: safeName });
     res.json({ message: 'Группа переименована' });
   } catch (err) {
     res.status(500).json({ error: 'Ошибка сервера' });
@@ -708,10 +745,10 @@ app.delete('/api/chats/:chatId', authenticateToken, async (req, res) => {
       if (memberRows.length === 0) return res.status(403).json({ error: 'Вы не участник этого чата' });
     }
 
-    await pool.query('DELETE FROM messages WHERE chat_id = $1', [req.params.chatId]);
-    await pool.query('DELETE FROM chat_members WHERE chat_id = $1', [req.params.chatId]);
+    const recipients = await chatMemberIds(req.params.chatId);
+    // Foreign keys cascade messages and memberships atomically.
     await pool.query('DELETE FROM chats WHERE id = $1', [req.params.chatId]);
-    io.to(`chat_${req.params.chatId}`).emit('chat_deleted', { chatId: parseInt(req.params.chatId) });
+    emitToUsers(recipients, 'chat_deleted', { chatId: parseInt(req.params.chatId) });
     res.json({ message: 'Чат удалён' });
   } catch (err) {
     console.error(err);
@@ -723,7 +760,7 @@ app.delete('/api/chats/:chatId', authenticateToken, async (req, res) => {
 app.get('/api/chats/:chatId/messages', authenticateToken, requireChatMember, async (req, res) => {
   const { chatId } = req.params;
   const { before, limit = 50 } = req.query;
-  const parsedLimit = Math.min(parseInt(limit) || 50, 100);
+  const parsedLimit = Math.max(1, Math.min(parseInt(limit) || 50, 100));
   try {
     let query = `
       SELECT m.id, m.chat_id, m.user_id, m.content, m.content_encrypted, m.content_iv, m.content_tag,
@@ -797,7 +834,7 @@ app.delete('/api/chats/:chatId/messages/:messageId', authenticateToken, requireC
       return res.status(403).json({ error: 'Можно удалять только свои сообщения' });
     }
     await pool.query('DELETE FROM messages WHERE id = $1', [messageId]);
-    io.to(`chat_${req.params.chatId}`).emit('message_deleted', { chatId: parseInt(req.params.chatId), messageId });
+    await emitToMembers(req.params.chatId, 'message_deleted', { chatId: parseInt(req.params.chatId), messageId });
     res.json({ message: 'Сообщение удалено' });
   } catch (err) {
     res.status(500).json({ error: 'Ошибка сервера' });
@@ -807,7 +844,7 @@ app.delete('/api/chats/:chatId/messages/:messageId', authenticateToken, requireC
 app.post('/api/chats/:chatId/messages/:messageId/reactions', authenticateToken, requireChatMember, async (req, res) => {
   const messageId = parseInt(req.params.messageId);
   const { emoji } = req.body;
-  if (!messageId || !emoji || typeof emoji !== 'string') return res.status(400).json({ error: 'Неверные данные' });
+  if (!messageId || !['👍','❤️','😂','😮','😢','🔥'].includes(emoji)) return res.status(400).json({ error: 'Неверные данные' });
 
   try {
     const { rows } = await pool.query('SELECT reactions FROM messages WHERE id = $1 AND chat_id = $2', [messageId, req.params.chatId]);
@@ -825,7 +862,7 @@ app.post('/api/chats/:chatId/messages/:messageId/reactions', authenticateToken, 
     }
 
     await pool.query('UPDATE messages SET reactions = $1 WHERE id = $2', [JSON.stringify(reactions), messageId]);
-    io.to(`chat_${req.params.chatId}`).emit('reaction_updated', { chatId: parseInt(req.params.chatId), messageId, reactions });
+    await emitToMembers(req.params.chatId, 'reaction_updated', { chatId: parseInt(req.params.chatId), messageId, reactions });
     res.json({ reactions });
   } catch (err) {
     console.error(err);
@@ -845,49 +882,64 @@ io.use((socket, next) => {
 });
 
 io.on('connection', (socket) => {
-  onlineUsers.set(socket.user.id, socket.id);
-  io.emit('user_online', { userId: socket.user.id, online: true });
+  socket.join(userRoom(socket.user.id)); // authenticated room, never client-selectable
+  const wasOnline = onlineUsers.has(socket.user.id);
+  const ownSockets = onlineUsers.get(socket.user.id) || new Set();
+  ownSockets.add(socket.id);
+  onlineUsers.set(socket.user.id, ownSockets);
+  if (!wasOnline) io.emit('user_online', { userId: socket.user.id, online: true });
+  for (const id of onlineUsers.keys()) socket.emit('user_online', {userId:id, online:true});
 
-  socket.on('join_chat', async (chatId) => {
-    try {
-      const { rows } = await pool.query('SELECT 1 FROM chat_members WHERE chat_id = $1 AND user_id = $2',
-        [chatId, socket.user.id]);
-      if (rows.length > 0) {
-        socket.join(`chat_${chatId}`);
-      }
-    } catch (err) {}
+  // Legacy client events are intentionally no-ops; broadcasts are scoped by
+  // current DB membership on every delivery, not by previously joined rooms.
+  socket.on('join_chat', () => {});
+  socket.on('leave_chat', () => {});
+  let windowStart = Date.now(), eventCount = 0;
+  socket.use((packet,next)=>{
+    const now = Date.now();
+    if (now - windowStart >= 10000) { windowStart = now; eventCount = 0; }
+    if (++eventCount > 300) return next(new Error('Rate limited'));
+    next();
   });
 
-  socket.on('leave_chat', (chatId) => {
-    socket.leave(`chat_${chatId}`);
-  });
-
-  socket.on('send_message', async (data) => {
-    const { chatId, content, encryptedContent, iv, messageType = 'text', replyTo } = data;
-
-    if (!chatId || !content || typeof content !== 'string') return;
-    if (content.length > 500000) return;
+  socket.on('send_message', async (data, cb) => {
+    const ack = value => { if (typeof cb === 'function') cb(value); };
+    if (!data || typeof data !== 'object') return ack({ok:false, error:'Неверные данные'});
+    const { content, messageType = 'text', replyTo } = data;
+    const chatId = positiveId(data.chatId);
+    const clientId = data.clientMessageId ?? null;
+    if (clientId !== null && (typeof clientId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(clientId))) {
+      return ack({ok:false,error:'Неверный ID отправки'});
+    }
+    if (!chatId || typeof content !== 'string' || !content.trim() ||
+        content.length > (messageType === 'image' ? 500000 : 10000) ||
+        !['text','image'].includes(messageType) ||
+        (messageType === 'image' && !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(content))) {
+      return ack({ok:false,error:'Неверное или слишком большое сообщение'});
+    }
 
     try {
       const { rows: memberRows } = await pool.query(
         'SELECT 1 FROM chat_members WHERE chat_id = $1 AND user_id = $2',
         [chatId, socket.user.id]
       );
-      if (memberRows.length === 0) return;
+      if (memberRows.length === 0) return ack({ok:false,error:'Нет доступа к чату'});
 
       const encrypted = encryptServer(content);
+      if (!encrypted) return ack({ok:false,error:'Не удалось сохранить сообщение'});
       let safeReplyTo = null;
       if (replyTo) {
         const candidate = Number(replyTo);
-        if (!Number.isSafeInteger(candidate) || candidate < 1) return;
+        if (!positiveId(candidate)) return ack({ok:false,error:'Неверное сообщение для ответа'});
         const { rows } = await pool.query('SELECT id FROM messages WHERE id = $1 AND chat_id = $2', [candidate, chatId]);
-        if (!rows.length) return;
+        if (!rows.length) return ack({ok:false,error:'Сообщение для ответа не найдено'});
         safeReplyTo = candidate;
       }
 
       const { rows: msgRows } = await pool.query(
-        `INSERT INTO messages (chat_id, user_id, content, content_encrypted, content_iv, content_tag, encrypted_content, iv, message_type, reply_to)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
+        `INSERT INTO messages (chat_id, user_id, content, content_encrypted, content_iv, content_tag, encrypted_content, iv, message_type, reply_to, client_message_id)
+         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11 WHERE EXISTS (SELECT 1 FROM chat_members WHERE chat_id=$1 AND user_id=$2)
+         ON CONFLICT (chat_id,user_id,client_message_id) DO NOTHING RETURNING *`,
         [
           chatId,
           socket.user.id,
@@ -895,13 +947,25 @@ io.on('connection', (socket) => {
           encrypted?.encrypted || null,
           encrypted?.iv || null,
           encrypted?.tag || null,
-          encryptedContent || null,
-          iv || null,
+          null,
+          null,
           messageType,
-          safeReplyTo
+          safeReplyTo,
+          clientId
         ]
       );
       const message = msgRows[0];
+      if (!message) {
+        if (clientId && await isMember(chatId,socket.user.id)) {
+          const {rows:[existing]} = await pool.query('SELECT id,content_encrypted,content_iv,content_tag,message_type,reply_to FROM messages WHERE chat_id=$1 AND user_id=$2 AND client_message_id=$3',
+            [chatId,socket.user.id,clientId]);
+          if (existing && existing.message_type === messageType && existing.reply_to === safeReplyTo &&
+            decryptServer(existing.content_encrypted,existing.content_iv,existing.content_tag) === content) {
+            return ack({ok:true,id:existing.id,duplicate:true});
+          }
+        }
+        return ack({ok:false,error:'Нет доступа или ID отправки уже использован'});
+      }
 
       const { rows: userRows } = await pool.query('SELECT username, emoji FROM users WHERE id = $1', [socket.user.id]);
       const user = userRows[0];
@@ -923,47 +987,47 @@ io.on('connection', (socket) => {
         }
       }
 
-      io.to(`chat_${chatId}`).emit('new_message', {
-        ...message,
-        content: content,
+      const recipients = await chatMemberIds(chatId);
+      emitToUsers(recipients, 'new_message', {
+        id: message.id, chat_id: message.chat_id, user_id: message.user_id,
+        message_type: message.message_type, reply_to: message.reply_to,
+        reactions: message.reactions, created_at: message.created_at,
+        content,
         username: user.username,
         emoji: user.emoji,
         reply_to_data: replyData
       });
 
-      const { rows: memberIds } = await pool.query(
-        'SELECT user_id FROM chat_members WHERE chat_id = $1 AND user_id != $2',
-        [chatId, socket.user.id]
-      );
-      const pushBody = messageType === 'image' ? 'Новое фото' : 'Новое сообщение';
-      for (const m of memberIds) {
-        sendPushNotification(m.user_id, user.username, pushBody, `/chat/${chatId}`);
+      ack({ok:true,id:message.id});
+      for (const id of recipients.filter(id => id !== socket.user.id)) {
+        sendPushNotification(id, 'FROGy', 'Новое сообщение', `/chat/${chatId}`);
       }
     } catch (err) {
-      console.error(err);
+      console.error('Message save failed:', err.code || 'unknown');
+      ack({ok:false,error:'Не удалось отправить сообщение'});
     }
   });
 
-  socket.on('typing', ({ chatId }) => {
+  async function relayTyping(data, event) {
+    const chatId = positiveId(data?.chatId);
     if (!chatId) return;
-    socket.to(`chat_${chatId}`).emit('user_typing', {
-      userId: socket.user.id,
-      username: socket.user.username,
-      chatId
-    });
-  });
-
-  socket.on('stop_typing', ({ chatId }) => {
-    if (!chatId) return;
-    socket.to(`chat_${chatId}`).emit('user_stop_typing', {
-      userId: socket.user.id,
-      chatId
-    });
-  });
+    try {
+      const members = await chatMemberIds(chatId);
+      if (!members.includes(socket.user.id)) return;
+      emitToUsers(members.filter(id => id !== socket.user.id), event,
+        {userId:socket.user.id, username:socket.user.username, chatId});
+    } catch (err) { /* membership lookup failure must fail closed */ }
+  }
+  socket.on('typing', data => relayTyping(data,'user_typing'));
+  socket.on('stop_typing', data => relayTyping(data,'user_stop_typing'));
 
   socket.on('disconnect', () => {
-    onlineUsers.delete(socket.user.id);
-    io.emit('user_online', { userId: socket.user.id, online: false });
+    const ownSockets = onlineUsers.get(socket.user.id);
+    ownSockets?.delete(socket.id);
+    if (!ownSockets?.size) {
+      onlineUsers.delete(socket.user.id);
+      io.emit('user_online', { userId: socket.user.id, online: false });
+    }
   });
 });
 

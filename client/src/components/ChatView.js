@@ -3,8 +3,6 @@ import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { API_URL } from '../config';
-import { getOrCreateKeyPair, encryptMessage, decryptMessage } from '../utils/crypto';
-import { saveMessage, getMessagesByChatId } from '../utils/storage';
 import { compressImage, sanitizeInput } from '../utils/helpers';
 import ChatSettings from './ChatSettings';
 import PigeonLogo from './PigeonLogo';
@@ -108,66 +106,63 @@ export default function ChatView({ chat, onBack, onShowProfile, onChatUpdated })
   const messagesEndRef = useRef(null);
   const typingTimeoutRef = useRef(null);
   const fileInputRef = useRef(null);
-  const keyPairRef = useRef(null);
+  const attemptRef = useRef(null);
+  const [sendError, setSendError] = useState('');
 
   useEffect(() => {
-    (async () => { keyPairRef.current = await getOrCreateKeyPair(); })();
-  }, []);
-
-  useEffect(() => {
-    if (chat) {
-      setLoading(true);
-      setReplyTo(null);
-      setActiveMsgId(null);
-      setReactionPickerMsgId(null);
-      (async () => {
-        try {
-          const cached = await getMessagesByChatId(chat.id);
-          if (cached.length > 0) setMessages(cached);
-          const res = await fetch(`${API_URL}/api/chats/${chat.id}/messages`, {
-            headers: { Authorization: `Bearer ${token}` }
-          });
-          const data = await res.json();
-          const decrypted = await Promise.all(data.map(async (msg) => {
-            if (msg.encrypted_content && msg.iv && keyPairRef.current) {
-              const senderKey = await fetchPeerPublicKey(msg.user_id);
-              if (senderKey) {
-                const content = decryptMessage(msg.encrypted_content, msg.iv, senderKey, keyPairRef.current.secretKey);
-                if (content) return { ...msg, content };
-              }
-            }
-            return msg;
-          }));
-          setMessages(decrypted);
-          await saveMessages(decrypted);
-        } catch (e) { console.error('Load messages error:', e); }
-        setLoading(false);
-      })();
+    if (!chat) return;
+    let active = true;
+    const controller = new AbortController();
+    const id = chat.id;
+    setMessages([]);
+    setLoading(true);
+    setSendError('');
+    setReplyTo(null);
+    setNewMessage('');
+    setActiveMsgId(null);
+    setReactionPickerMsgId(null);
+    attemptRef.current = null;
+    async function refresh() {
+      try {
+        const res = await fetch(`${API_URL}/api/chats/${id}/messages`, {
+          headers: { Authorization: `Bearer ${token}` }, signal: controller.signal
+        });
+        if (!active) return;
+        if (res.status === 403 || res.status === 404) {
+          setMessages([]); onChatUpdated?.(id,'deleted'); return;
+        }
+        if (!res.ok) throw new Error('Не удалось загрузить сообщения');
+        const data = await res.json();
+        if (!active || !Array.isArray(data)) return;
+        // A message may arrive by socket between request and response.
+        setMessages(prev=>{
+          const byId = new Map(data.map(m=>[m.id,m]));
+          for (const m of prev) if (!byId.has(m.id) && m.chat_id===id && m.id>Math.max(0,...data.map(x=>x.id))) byId.set(m.id,m);
+          return [...byId.values()].sort((a,b)=>a.id-b.id);
+        });
+      } catch (e) {
+        if (active && e.name!=='AbortError') setSendError('Не удалось загрузить сообщения. Проверьте соединение.');
+      } finally { if (active) setLoading(false); }
     }
-  }, [chat, token, user.id]);
+    refresh();
+    socket?.on('connect', refresh);
+    return ()=>{active=false;controller.abort();socket?.off('connect',refresh);};
+  }, [chat?.id, token, socket, user.id]);
 
   useEffect(() => {
     if (socket && chat) {
       socket.emit('join_chat', chat.id);
       const handleMessage = async (message) => {
         if (message.chat_id === chat.id) {
-          if (message.encrypted_content && message.iv && keyPairRef.current) {
-            const senderKey = await fetchPeerPublicKey(message.user_id);
-            if (senderKey) {
-              const content = decryptMessage(message.encrypted_content, message.iv, senderKey, keyPairRef.current.secretKey);
-              if (content) message = { ...message, content };
-            }
-          }
           setMessages((prev) => {
             if (prev.some((m) => m.id === message.id)) return prev;
             return [...prev, message];
           });
-          await saveMessage(message);
         }
       };
 
-      const handleDelete = ({ messageId }) => {
-        setMessages(prev => prev.filter(m => m.id !== messageId));
+      const handleDelete = ({ chatId, messageId }) => {
+        if (chatId === chat.id) setMessages(prev => prev.filter(m => m.id !== messageId));
       };
 
       const handleChatDeleted = ({ chatId }) => { onChatUpdated?.(chatId, 'deleted'); };
@@ -209,42 +204,35 @@ export default function ChatView({ chat, onBack, onShowProfile, onChatUpdated })
     return () => document.removeEventListener('mousedown', handler);
   }, [reactionPickerMsgId, activeMsgId]);
 
-  const fetchPeerPublicKey = async (peerUserId) => {
-    try {
-      const res = await fetch(`${API_URL}/api/users/${peerUserId}/public-key`, { headers: { Authorization: `Bearer ${token}` } });
-      const data = await res.json();
-      return data.publicKey || null;
-    } catch (e) { return null; }
-  };
-
   const sendEncrypted = useCallback(async (content, messageType = 'text') => {
-    if (!socket || !chat) return;
-    setSending(true);
-    const payload = { chatId: chat.id, content, messageType };
-    if (replyTo) payload.replyTo = replyTo.id;
-
-    const peerId = chat.members?.split(',')[0]?.trim();
-    if (peerId && keyPairRef.current) {
-      const peerKey = await fetchPeerPublicKey(peerId);
-      if (peerKey) {
-        const encrypted = encryptMessage(content, peerKey, keyPairRef.current.secretKey);
-        if (encrypted) { payload.encryptedContent = encrypted.encrypted; payload.iv = encrypted.nonce; }
-      }
+    if (!socket?.connected || !chat) {setSendError('Нет соединения. Сообщение не отправлено.');return false;}
+    const signature = JSON.stringify([chat.id,content,messageType,replyTo?.id||null]);
+    if (attemptRef.current?.signature !== signature) {
+      // HTTPS Web Crypto, no insecure random fallback.
+      const id = window.crypto.randomUUID();
+      attemptRef.current={signature,id};
     }
-
-    socket.emit('send_message', payload);
-    socket.emit('stop_typing', { chatId: chat.id });
-    setSending(false);
-    setReplyTo(null);
-    setActiveMsgId(null);
-  }, [socket, chat, token, replyTo]);
+    const payload={chatId:chat.id,content,messageType,clientMessageId:attemptRef.current.id};
+    if (replyTo) payload.replyTo=replyTo.id;
+    setSending(true);setSendError('');
+    try {
+      const result=await new Promise((resolve,reject)=>socket.timeout(10000).emit('send_message',payload,(err,res)=>err?reject(err):resolve(res)));
+      if (!result?.ok) throw new Error(result?.error||'Сервер не подтвердил отправку');
+      attemptRef.current=null;
+      setReplyTo(null);setActiveMsgId(null);
+      socket.emit('stop_typing',{chatId:chat.id});
+      return true;
+    } catch (e) {
+      setSendError('Не подтверждено: '+(e.message||'ошибка соединения')+'. Можно повторить.');
+      return false;
+    } finally {setSending(false);}
+  }, [socket,chat,replyTo]);
 
   const handleSendMessage = async (e) => {
     e.preventDefault();
     if (!newMessage.trim()) return;
     const safe = sanitizeInput(newMessage.trim());
-    await sendEncrypted(safe);
-    setNewMessage('');
+    if (await sendEncrypted(safe)) setNewMessage('');
   };
 
   const handleImageSend = async (e) => {
@@ -431,7 +419,8 @@ export default function ChatView({ chat, onBack, onShowProfile, onChatUpdated })
       )}
 
       {/* Input */}
-      <form onSubmit={handleSendMessage} className={`sticky bottom-0 z-10 p-2.5 sm:p-4 pb-[calc(0.625rem+env(safe-area-inset-bottom))] border-t ${isDark ? 'bg-dark-900 border-dark-800' : 'bg-white border-gray-200'}`}>
+      {sendError && <p role="status" className="text-xs px-2 py-1 text-red-500">{sendError}</p>}
+        <form onSubmit={handleSendMessage} className={`sticky bottom-0 z-10 p-2.5 sm:p-4 pb-[calc(0.625rem+env(safe-area-inset-bottom))] border-t ${isDark ? 'bg-dark-900 border-dark-800' : 'bg-white border-gray-200'}`}>
         <div className="flex items-center gap-2 sm:gap-3">
           <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleImageSend} />
           <button type="button" onClick={() => fileInputRef.current?.click()} className={`flex-shrink-0 p-2 rounded-lg transition-colors ${isDark ? 'text-dark-400 hover:text-white hover:bg-dark-800' : 'text-gray-500 hover:text-gray-900 hover:bg-gray-100'}`}>

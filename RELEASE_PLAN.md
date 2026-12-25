@@ -1,0 +1,36 @@
+# FROGy release gates
+The application is a PWA messenger, initially on a fresh PostgreSQL database after the old
+Railway service expired. Existing Railway assets are not to be deleted. No E2E claim:
+the current transport uses TLS and the server encrypts message content at rest but can read it.
+Do not test with real private conversations until the threat model and deployment checks are complete.
+
+## Verified local staging checkpoint
+- FROGy sticker identity, PWA icons and production frontend build.
+- PostgreSQL + Socket.IO regression with synthetic users: authentication, message save and read,
+  exact retry idempotency, access removal (new messages and typing no longer routed to former
+  members), wrong-chat reply guard, scoped recipients, and history/JWT after restart.
+- Shared local browser message caches and misleading optional key upload removed from active UI;
+  local browser testing, account switching and reconnect behaviour still need end-to-end testing.
+- Push-provider URL/key policy tests are offline fixtures only; actual Safari/iOS and provider deliveries unverified.
+
+## Before staging is exposed
+- [ ] Provision or identify a persistent external PostgreSQL instance; determine cost first.
+  Timeweb App Platform recreates containers, so do not store live PostgreSQL in a container.
+- [ ] Generate production secrets inside an authorised host; store them in environment settings.
+  No secrets or real chats in GitHub.
+- [ ] Verify container build, HTTPS, /health, socket reconnect, and restart/redeploy history.
+  Use synthetic accounts, no automatic production deploy until acceptance.
+- [ ] Secure push lifecycle, registration abuse and resource limits, assess dependency risks and CSP.
+- [ ] Mobile keyboard, safe-area, notification permissions, group changes and error UX on iPhone.
+- [ ] Design E2E separately with reviewed protocol, identity verification, device/key lifecycle,
+  group membership rotation and explicit recovery policy; no fake lock icon or silent plaintext fallback.
+- [ ] Publish verified test URL to the owner, then await review before claiming a stable release.
+
+## Local checks
+Install dependencies in client and server with npm ci, then:
+`npm --prefix client run build`
+`node server/deploy-preflight.test.cjs`
+`node server/push-policy.test.cjs`
+`FROGY_TEST_DISPOSABLE=yes FROGY_TEST_DATABASE_URL=<local disposable PostgreSQL URI> node server/frogy-integration-test.mjs`
+The integration test writes synthetic accounts/chats to a disposable database. Do not use a production
+database or a remote database address. The test only makes requests to loopback.

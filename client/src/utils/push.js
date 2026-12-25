@@ -30,7 +30,7 @@ export async function subscribePush(token) {
     if (!reg) return null;
 
     const existing = await reg.pushManager.getSubscription();
-    if (existing) return existing;
+
 
     const res = await fetch(`${API_URL}/api/push/vapid-key`, {
       headers: { Authorization: `Bearer ${token}` }
@@ -38,13 +38,13 @@ export async function subscribePush(token) {
     const { publicKey } = await res.json();
     if (!publicKey) return null;
 
-    const subscription = await reg.pushManager.subscribe({
+    const subscription = existing || await reg.pushManager.subscribe({
       userVisibleOnly: true,
       applicationServerKey: urlBase64ToUint8Array(publicKey)
     });
 
     const sub = subscription.toJSON();
-    await fetch(`${API_URL}/api/push/subscribe`, {
+    const bind = await fetch(`${API_URL}/api/push/subscribe`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({
@@ -54,6 +54,7 @@ export async function subscribePush(token) {
       })
     });
 
+    if (!bind.ok) throw new Error('Подписка не сохранена');
     return subscription;
   } catch (err) {
     console.error('Push subscription error:', err);
@@ -64,14 +65,16 @@ export async function subscribePush(token) {
 export async function unsubscribePush(token) {
   if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
   try {
-    const reg = await navigator.serviceWorker.ready;
-    const sub = await reg.pushManager.getSubscription();
-    if (sub) {
-      await sub.unsubscribe();
-    }
+    const reg = await navigator.serviceWorker.getRegistration('/');
+    const sub = await reg?.pushManager.getSubscription();
+    if (!sub) return;
+    const endpoint=sub.endpoint;
+    // Unsubscribe locally first so even an offline logout stops receiving push.
+    await sub.unsubscribe();
     await fetch(`${API_URL}/api/push/subscribe`, {
       method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` }
+      headers: {'Content-Type':'application/json',Authorization:`Bearer ${token}`},
+      body: JSON.stringify({endpoint}), signal: AbortSignal.timeout(4000)
     });
   } catch (err) {
     console.error('Push unsubscribe error:', err);

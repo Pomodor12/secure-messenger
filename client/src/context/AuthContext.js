@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { API_URL } from '../config';
-import { getOrCreateKeyPair } from '../utils/crypto';
+import { unsubscribePush } from '../utils/push';
 
 const AuthContext = createContext(null);
 
@@ -18,7 +18,6 @@ export function AuthProvider({ children }) {
         .then(data => {
           if (data.id) {
             setUser(data);
-            uploadPublicKey(token);
           } else { localStorage.removeItem('token'); setToken(null); }
         })
         .catch(() => { localStorage.removeItem('token'); setToken(null); })
@@ -27,19 +26,6 @@ export function AuthProvider({ children }) {
       setLoading(false);
     }
   }, [token]);
-
-  const uploadPublicKey = async (authToken) => {
-    try {
-      const keyPair = await getOrCreateKeyPair();
-      await fetch(`${API_URL}/api/auth/public-key`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
-        body: JSON.stringify({ publicKey: keyPair.publicKey })
-      });
-    } catch (e) {
-      console.error('Failed to upload public key:', e);
-    }
-  };
 
   const login = async (loginData, password) => {
     const res = await fetch(`${API_URL}/api/auth/login`, {
@@ -52,7 +38,6 @@ export function AuthProvider({ children }) {
     localStorage.setItem('token', data.token);
     setToken(data.token);
     setUser(data.user);
-    await uploadPublicKey(data.token);
     return data;
   };
 
@@ -67,14 +52,15 @@ export function AuthProvider({ children }) {
     localStorage.setItem('token', data.token);
     setToken(data.token);
     setUser(data.user);
-    await uploadPublicKey(data.token);
     return data;
   };
 
-  const logout = () => {
+  const logout = async () => {
+    const oldToken = token;
     localStorage.removeItem('token');
     setToken(null);
     setUser(null);
+    if (oldToken) await unsubscribePush(oldToken);
   };
 
   return (

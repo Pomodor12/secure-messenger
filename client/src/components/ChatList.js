@@ -4,8 +4,6 @@ import { useSocket } from '../context/SocketContext';
 import { useTheme } from '../context/ThemeContext';
 import { API_URL } from '../config';
 import { isDuplicateChat, sanitizeInput } from '../utils/helpers';
-import { getOrCreateKeyPair } from '../utils/crypto';
-import { saveChats as cacheChats, getChats as loadCachedChats } from '../utils/storage';
 import { requestNotificationPermission, getNotificationsEnabled, setNotificationsEnabled } from '../utils/notifications';
 import { subscribePush, unsubscribePush } from '../utils/push';
 import ChatView from './ChatView';
@@ -31,12 +29,8 @@ export default function ChatList() {
 
   useEffect(() => {
     (async () => {
-      const cached = await loadCachedChats();
-      if (cached.length > 0) setChats(cached);
       fetchChats();
-      getOrCreateKeyPair();
-      requestNotificationPermission();
-      subscribePush(token);
+      if (getNotificationsEnabled() && typeof Notification !== 'undefined' && Notification.permission === 'granted') subscribePush(token);
     })();
   }, []);
 
@@ -66,11 +60,16 @@ export default function ChatList() {
       }
     };
 
+    const refresh = () => fetchChats();
+    socket.on('new_message', refresh);
+    socket.on('connect', refresh);
     socket.on('chat_deleted', handleChatDeleted);
     socket.on('chat_renamed', handleChatRenamed);
     socket.on('member_removed', handleMemberRemoved);
 
     return () => {
+      socket.off('new_message', refresh);
+      socket.off('connect', refresh);
       socket.off('chat_deleted', handleChatDeleted);
       socket.off('chat_renamed', handleChatRenamed);
       socket.off('member_removed', handleMemberRemoved);
@@ -85,7 +84,6 @@ export default function ChatList() {
       const data = await res.json();
       if (Array.isArray(data)) {
         setChats(data);
-        await cacheChats(data);
         if (socket) {
           data.forEach(chat => socket.emit('join_chat', chat.id));
         }
@@ -239,8 +237,10 @@ export default function ChatList() {
                   setNotificationsOn(next);
                   setNotificationsEnabled(next);
                   if (next) {
-                    requestNotificationPermission();
-                    subscribePush(token);
+                    requestNotificationPermission().then(permission => {
+                      if (permission === 'granted') return subscribePush(token);
+                      setNotificationsOn(false); setNotificationsEnabled(false);
+                    });
                   } else {
                     unsubscribePush(token);
                   }
