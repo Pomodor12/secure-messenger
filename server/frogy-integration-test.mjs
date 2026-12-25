@@ -37,6 +37,20 @@ try{
  const home=await fetch(base);assert(home.ok && (await home.text()).includes('FROGy'));
  const suffix=randomUUID().slice(0,8);
  const [a,b,c]=await Promise.all(['alice_test','bob_test','carol_test'].map(name=>reg(name+'_'+suffix)));
+ // Invalid types and bcrypt's UTF-8 limit must fail before expensive hashing.
+ for (const body of [{username:{},password:'synthetic-pass-12345'},{username:'test_'+suffix,password:{}},{username:'test_'+suffix,password:'я'.repeat(37)}]) {
+   assert.equal((await json('/api/auth/register',null,body))[0],400);
+ }
+ const login = {login:a.user.username,password:'synthetic-pass-12345'};
+ const invalid = await json('/api/auth/login',null,{...login,password:'incorrect-pass'});
+ const absent = await json('/api/auth/login',null,{...login,login:'unknown_'+suffix,password:'incorrect-pass'});
+ assert.equal(invalid[0],400);assert.deepEqual(invalid,absent);
+ assert.equal((await json('/api/auth/login',null,{...login,password:[]}))[0],400);
+ assert.equal((await json('/api/auth/login',null,login))[0],200);
+ const simultaneous=await Promise.all(Array.from({length:6},()=>json('/api/auth/login',null,login)));
+ assert(simultaneous.some(([status])=>status===429));assert(simultaneous.some(([status])=>status===200));
+ assert(simultaneous.every(([status])=>[200,429].includes(status)));
+ assert.equal((await json('/api/auth/login',null,login))[0],200); // gate released
  const [sAB,ab]=await json('/api/chats',a.token,{memberIds:[b.user.id],isGroup:false});assert.equal(sAB,200);
  const [sBC,bc]=await json('/api/chats',b.token,{memberIds:[c.user.id],isGroup:false});assert.equal(sBC,200);
  const as=await connect(a.token),bs=await connect(b.token),cs=await connect(c.token);
@@ -64,5 +78,8 @@ try{
  const deniedCors=await fetch(base+'/health',{headers:{Origin:'https://unexpected.example'}});assert(!deniedCors.headers.has('access-control-allow-origin'));
  sockets.forEach(s=>s.close());await stop();await start();
  const [h2,restored]=await json('/api/chats/'+ab.id+'/messages',a.token,null,'GET');assert.equal(h2,200);assert.equal(restored[0].content,'fixture one');
- console.log('PASS: production preflight, frontend, PostgreSQL, registration, JWT, Socket.IO chat, idempotent retry, current membership after removal, typing isolation, push validation, unauthorized history/replies, CORS, history/JWT after restart');
+ for(let n=0;n<20;n++) assert.equal((await json('/api/auth/login',null,{login:'bad',password:[]}))[0],400);
+ assert.equal((await json('/api/auth/login',null,{login:'bad',password:[]}))[0],429);
+ assert((await fetch(base+'/health')).ok);
+ console.log('PASS: production preflight, frontend, PostgreSQL, registration, malformed auth, generic failed login, concurrent auth capacity, JWT, Socket.IO chat, idempotent retry, current membership after removal, typing isolation, push validation, unauthorized history/replies, CORS, history/JWT after restart');
 }finally{sockets.forEach(s=>s.close());await stop()}

@@ -89,6 +89,12 @@ app.use(helmet({
 app.use(cors(corsOptions));
 
 // --- Security: Rate Limiting ---
+// Bound total pre-auth work, including distributed abuse through many IPs.
+const authGlobalLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, limit: 240, keyGenerator: () => 'auth',
+  message: { error: 'Слишком много попыток. Попробуйте позже.' },
+  standardHeaders: true, legacyHeaders: false,
+});
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 20,
@@ -279,7 +285,22 @@ async function isMember(chatId, userId) {
   const {rows} = await pool.query('SELECT 1 FROM chat_members WHERE chat_id = $1 AND user_id = $2', [chatId,userId]);
   return rows.length > 0;
 }
-const failedLogins = new Map();
+// bcrypt runs on this process: avoid an unbounded queue on a small host.
+// Use a real same-cost dummy hash for an absent account, never an invalid hash.
+const dummyHash = bcrypt.hashSync(crypto.randomBytes(32).toString('hex'), 12);
+let authInFlight = 0;
+const validUsername = value => typeof value === 'string' && /^[a-zA-Z0-9_]{3,30}$/.test(value);
+const validPassword = value => typeof value === 'string' && value.length >= 8 && Buffer.byteLength(value, 'utf8') <= 72;
+function authCapacity(req, res, next) {
+  if (authInFlight >= 4) {
+    res.setHeader('Retry-After', '3');
+    return res.status(429).json({error: 'Сервер занят. Попробуйте через несколько секунд.'});
+  }
+  authInFlight++;
+  // Release only when the handler finishes, not when a client disconnects.
+  next();
+}
+
 
 // --- Auth Middleware ---
 function authenticateToken(req, res, next) {
@@ -320,21 +341,14 @@ async function requireChatMember(req, res, next) {
 }
 
 // --- Auth Endpoints ---
-app.post('/api/auth/register', authLimiter, async (req, res) => {
+app.post('/api/auth/register', authGlobalLimiter, authLimiter, authCapacity, async (req, res) => {
   try {
-    const username = sanitize(req.body.username);
-    const password = req.body.password;
-    if (!username || !password) {
-      return res.status(400).json({ error: 'Имя пользователя и пароль обязательны' });
-    }
-    if (username.length < 3 || username.length > 30 || !/^[a-zA-Z0-9_]+$/.test(username)) {
+    const {username, password} = req.body || {};
+    if (!validUsername(username)) {
       return res.status(400).json({ error: 'Имя: 3-30 символов, только буквы, цифры и _' });
     }
-    if (password.length < 8) {
-      return res.status(400).json({ error: 'Пароль минимум 8 символов' });
-    }
-    if (password.length > 100) {
-      return res.status(400).json({ error: 'Пароль слишком длинный' });
+    if (!validPassword(password)) {
+      return res.status(400).json({ error: 'Пароль: минимум 8 символов, максимум 72 байта UTF-8' });
     }
     const hashedPassword = await bcrypt.hash(password, 12);
     const { rows } = await pool.query(
@@ -349,35 +363,18 @@ app.post('/api/auth/register', authLimiter, async (req, res) => {
       return res.status(400).json({ error: 'Пользователь уже существует' });
     }
     res.status(500).json({ error: 'Ошибка сервера' });
-  }
+  } finally { authInFlight--; }
 });
 
-app.post('/api/auth/login', authLimiter, async (req, res) => {
+app.post('/api/auth/login', authGlobalLimiter, authLimiter, authCapacity, async (req, res) => {
   try {
-    const ip = req.ip || req.connection.remoteAddress;
-    const { login, password } = req.body;
-
-    const attempts = failedLogins.get(ip);
-    if (attempts && attempts.count >= 10 && Date.now() - attempts.lastAttempt < 30 * 60 * 1000) {
-      return res.status(429).json({ error: 'Слишком много неудачных попыток. Попробуйте через 30 минут.' });
-    }
-
-    const { rows } = await pool.query('SELECT * FROM users WHERE username = $1', [login]);
+    const {login, password} = req.body || {};
+    const invalid = () => res.status(400).json({ error: 'Неверное имя пользователя или пароль' });
+    if (!validUsername(login) || !validPassword(password)) return invalid();
+    const { rows } = await pool.query('SELECT id, username, password, emoji, status FROM users WHERE username = $1', [login]);
     const user = rows[0];
-
-    if (!user) {
-      await bcrypt.compare(password, '$2a$12$fakehashforanti');
-      failedLogins.set(ip, { count: (attempts?.count || 0) + 1, lastAttempt: Date.now() });
-      return res.status(400).json({ error: 'Неверное имя пользователя или пароль' });
-    }
-
-    const validPassword = await bcrypt.compare(password, user.password);
-    if (!validPassword) {
-      failedLogins.set(ip, { count: (attempts?.count || 0) + 1, lastAttempt: Date.now() });
-      return res.status(400).json({ error: 'Неверное имя пользователя или пароль' });
-    }
-
-    failedLogins.delete(ip);
+    const valid = await bcrypt.compare(password, user ? user.password : dummyHash);
+    if (!user || !valid) return invalid();
     const token = jwt.sign({ id: user.id, username: user.username }, process.env.JWT_SECRET, { expiresIn: '30d' });
     res.json({
       token,
@@ -385,7 +382,7 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
     });
   } catch (error) {
     res.status(500).json({ error: 'Ошибка сервера' });
-  }
+  } finally { authInFlight--; }
 });
 
 app.get('/api/auth/me', authenticateToken, async (req, res) => {

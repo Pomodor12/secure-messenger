@@ -14,13 +14,14 @@ Do not test with real private conversations until the threat model and deploymen
 - Push-provider URL/key policy tests are offline fixtures only; actual Safari/iOS and provider deliveries unverified.
 
 ## Before staging is exposed
-- [ ] Provision or identify a persistent external PostgreSQL instance; determine cost first.
+- [x] Persistent external PostgreSQL provisioned on the free managed plan; application not yet connected.
   Timeweb App Platform recreates containers, so do not store live PostgreSQL in a container.
 - [ ] Generate production secrets inside an authorised host; store them in environment settings.
   No secrets or real chats in GitHub.
 - [ ] Verify container build, HTTPS, /health, socket reconnect, and restart/redeploy history.
   Use synthetic accounts, no automatic production deploy until acceptance.
-- [ ] Secure push lifecycle, registration abuse and resource limits, assess dependency risks and CSP.
+- [x] Auth request validation: strict usernames, 72-byte bcrypt ceiling for fresh accounts, same-cost dummy hash for missing users, bounded concurrent authentication and per-IP/global rate limiting (single-process).
+- [ ] Verify real proxy and rate limits on hosting; review push lifecycle, broader resource limits, dependency risks and CSP.
 - [ ] Mobile keyboard, safe-area, notification permissions, group changes and error UX on iPhone.
 - [ ] Design E2E separately with reviewed protocol, identity verification, device/key lifecycle,
   group membership rotation and explicit recovery policy; no fake lock icon or silent plaintext fallback.
