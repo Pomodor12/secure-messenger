@@ -270,6 +270,25 @@ const positiveId = value => {
   const id = Number(value);
   return Number.isSafeInteger(id) && id > 0 && id <= 2147483647 ? id : null;
 };
+const MAX_CHAT_MEMBERS = 51; // creator + up to 50 invited accounts
+function memberIdList(values) {
+  if (!Array.isArray(values) || !values.length || values.length > 50) return null;
+  const ids = values.map(positiveId);
+  return ids.every(Boolean) ? [...new Set(ids)] : null;
+}
+async function inTransaction(work) {
+  const db = await pool.connect();
+  let releaseError;
+  try {
+    await db.query('BEGIN');
+    const result = await work(db);
+    await db.query('COMMIT');
+    return result;
+  } catch (error) {
+    try { await db.query('ROLLBACK'); } catch (rollbackError) { releaseError = rollbackError; }
+    throw error;
+  } finally { db.release(releaseError); }
+}
 async function chatMemberIds(chatId) {
   const { rows } = await pool.query('SELECT user_id FROM chat_members WHERE chat_id = $1', [chatId]);
   return rows.map(row => row.user_id);
@@ -606,31 +625,30 @@ app.get('/api/chats', authenticateToken, apiLimiter, async (req, res) => {
 });
 
 app.post('/api/chats', authenticateToken, apiLimiter, async (req, res) => {
-  const { name, isGroup, memberIds } = req.body;
-  if (!memberIds || !Array.isArray(memberIds) || memberIds.length === 0) {
-    return res.status(400).json({ error: 'Укажите участников' });
+  const { name, isGroup = false, memberIds } = req.body || {};
+  const ids = memberIdList(memberIds);
+  if (!ids || typeof isGroup !== 'boolean') return res.status(400).json({error: 'Укажите корректных участников (до 50)'});
+  const allMembers = [...new Set([req.user.id, ...ids])];
+  if ((!isGroup && allMembers.length !== 2) || allMembers.length < 2) {
+    return res.status(400).json({error: 'Некорректное число участников'});
   }
-  if (memberIds.length > 50) {
-    return res.status(400).json({ error: 'Максимум 50 участников' });
-  }
-  const safeName = name ? sanitize(name).slice(0, 100) : null;
+  if (name != null && typeof name !== 'string') return res.status(400).json({error:'Неверное название'});
+  const safeName = isGroup ? (sanitize(name).slice(0,100) || null) : null;
   try {
-    const { rows } = await pool.query(
-      'INSERT INTO chats (name, is_group, created_by) VALUES ($1, $2, $3) RETURNING id',
-      [safeName, isGroup ? 1 : 0, req.user.id]
-    );
-    const chatId = rows[0].id;
-    const allMembers = [...new Set([req.user.id, ...memberIds])];
-    for (const userId of allMembers) {
-      await pool.query(
-        'INSERT INTO chat_members (chat_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
-        [chatId, userId]
-      );
-    }
-    res.json({ id: chatId, name: safeName, is_group: isGroup ? 1 : 0, created_by: req.user.id });
+    const result = await inTransaction(async db => {
+      const {rows} = await db.query('SELECT id FROM users WHERE id = ANY($1::int[])', [allMembers]);
+      if (rows.length !== allMembers.length) return null;
+      const {rows:[chat]} = await db.query(
+        'INSERT INTO chats(name,is_group,created_by) VALUES($1,$2,$3) RETURNING id,name,is_group,created_by',
+        [safeName,isGroup?1:0,req.user.id]);
+      await db.query('INSERT INTO chat_members(chat_id,user_id) SELECT $1,unnest($2::int[])',[chat.id,allMembers]);
+      return chat;
+    });
+    if (!result) return res.status(400).json({error:'Некоторые участники не найдены'});
+    res.json(result);
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Ошибка сервера' });
+    if (err.code === '23503') return res.status(400).json({error:'Некоторые участники не найдены'});
+    res.status(500).json({error:'Ошибка сервера'});
   }
 });
 
@@ -648,21 +666,30 @@ app.get('/api/chats/:chatId/members', authenticateToken, requireChatMember, asyn
   }
 });
 
-app.post('/api/chats/:chatId/members', authenticateToken, requireGroupCreator, async (req, res) => {
-  const { userIds } = req.body;
-  if (!userIds || !Array.isArray(userIds)) {
-    return res.status(400).json({ error: 'Неверный формат' });
-  }
+app.post('/api/chats/:chatId/members', authenticateToken, apiLimiter, async (req, res) => {
+  const chatId = positiveId(req.params.chatId);
+  const ids = memberIdList(req.body?.userIds);
+  if (!chatId || !ids) return res.status(400).json({error:'Неверный формат'});
   try {
-    for (const userId of userIds) {
-      await pool.query(
-        'INSERT INTO chat_members (chat_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
-        [req.params.chatId, userId]
-      );
-    }
-    res.json({ message: 'Участники добавлены' });
+    const result = await inTransaction(async db => {
+      // Serialize invites; authorization and capacity are evaluated on a locked chat.
+      const {rows:[chat]}=await db.query('SELECT is_group,created_by FROM chats WHERE id=$1 FOR UPDATE',[chatId]);
+      if (!chat) return [404,'Чат не найден'];
+      if (!chat.is_group) return [400,'Нельзя редактировать личный чат'];
+      if (chat.created_by !== req.user.id) return [403,'Нет прав'];
+      const {rows}=await db.query('SELECT id FROM users WHERE id=ANY($1::int[])',[ids]);
+      if (rows.length !== ids.length) return [400,'Некоторые участники не найдены'];
+      const current=await db.query('SELECT user_id FROM chat_members WHERE chat_id=$1',[chatId]);
+      if (new Set([...current.rows.map(r=>r.user_id),...ids]).size > MAX_CHAT_MEMBERS)
+        return [400,'Превышен лимит участников'];
+      await db.query('INSERT INTO chat_members(chat_id,user_id) SELECT $1,unnest($2::int[]) ON CONFLICT DO NOTHING',[chatId,ids]);
+      return [200,'Участники добавлены'];
+    });
+    const [status,message]=result;
+    res.status(status).json(status===200?{message}:{error:message});
   } catch (err) {
-    res.status(500).json({ error: 'Ошибка сервера' });
+    if (err.code === '23503') return res.status(400).json({error:'Некоторые участники не найдены'});
+    res.status(500).json({error:'Ошибка сервера'});
   }
 });
 
@@ -836,31 +863,33 @@ app.delete('/api/chats/:chatId/messages/:messageId', authenticateToken, requireC
   }
 });
 
-app.post('/api/chats/:chatId/messages/:messageId/reactions', authenticateToken, requireChatMember, async (req, res) => {
-  const messageId = parseInt(req.params.messageId);
-  const { emoji } = req.body;
-  if (!messageId || !['👍','❤️','😂','😮','😢','🔥'].includes(emoji)) return res.status(400).json({ error: 'Неверные данные' });
+app.post('/api/chats/:chatId/messages/:messageId/reactions', authenticateToken, apiLimiter, async (req, res) => {
+  const messageId = positiveId(req.params.messageId);
+  const chatId = positiveId(req.params.chatId);
+  const { emoji } = req.body || {};
+  if (!messageId || !chatId || !['👍','❤️','😂','😮','😢','🔥'].includes(emoji)) return res.status(400).json({ error: 'Неверные данные' });
 
   try {
-    const { rows } = await pool.query('SELECT reactions FROM messages WHERE id = $1 AND chat_id = $2', [messageId, req.params.chatId]);
-    if (rows.length === 0) return res.status(404).json({ error: 'Сообщение не найдено' });
-
-    let reactions = {};
-    try { reactions = JSON.parse(rows[0].reactions || '{}'); } catch (e) {}
-
-    const userId = req.user.id.toString();
-    if (reactions[emoji] && reactions[emoji].includes(userId)) {
-      reactions[emoji] = reactions[emoji].filter(id => id !== userId);
-      if (reactions[emoji].length === 0) delete reactions[emoji];
-    } else {
-      reactions[emoji] = [...(reactions[emoji] || []), userId];
-    }
-
-    await pool.query('UPDATE messages SET reactions = $1 WHERE id = $2', [JSON.stringify(reactions), messageId]);
-    await emitToMembers(req.params.chatId, 'reaction_updated', { chatId: parseInt(req.params.chatId), messageId, reactions });
-    res.json({ reactions });
+    const result=await inTransaction(async db=>{
+      // Lock membership and message during the write; concurrent toggles cannot
+      // overwrite each other, and removal waits for an in-flight authorized write.
+      const member=await db.query('SELECT 1 FROM chat_members WHERE chat_id=$1 AND user_id=$2 FOR KEY SHARE',[chatId,req.user.id]);
+      if (!member.rowCount) return {status:403,error:'Вы не участник этого чата'};
+      const {rows:[message]}=await db.query('SELECT reactions FROM messages WHERE id=$1 AND chat_id=$2 FOR UPDATE',[messageId,chatId]);
+      if (!message) return {status:404,error:'Сообщение не найдено'};
+      let reactions=JSON.parse(message.reactions || '{}');
+      if (!reactions || typeof reactions !== 'object' || Array.isArray(reactions)) throw Error('Invalid reaction storage');
+      const userId=String(req.user.id);
+      const old=Array.isArray(reactions[emoji])?reactions[emoji].map(String):[];
+      const next=old.includes(userId)?old.filter(id=>id!==userId):[...old,userId];
+      if (next.length) reactions[emoji]=next; else delete reactions[emoji];
+      await db.query('UPDATE messages SET reactions=$1 WHERE id=$2 AND chat_id=$3',[JSON.stringify(reactions),messageId,chatId]);
+      return {status:200,reactions};
+    });
+    if (result.status!==200) return res.status(result.status).json({error:result.error});
+    await emitToMembers(chatId,'reaction_updated',{chatId,messageId,reactions:result.reactions});
+    res.json({reactions:result.reactions});
   } catch (err) {
-    console.error(err);
     res.status(500).json({ error: 'Ошибка сервера' });
   }
 });

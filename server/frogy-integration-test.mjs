@@ -51,6 +51,12 @@ try{
  assert(simultaneous.some(([status])=>status===429));assert(simultaneous.some(([status])=>status===200));
  assert(simultaneous.every(([status])=>[200,429].includes(status)));
  assert.equal((await json('/api/auth/login',null,login))[0],200); // gate released
+ const [,beforeChats]=await json('/api/chats',a.token,null,'GET');
+ assert.equal((await json('/api/chats',a.token,{name:'Invalid',isGroup:true,memberIds:[b.user.id,2147483647]}))[0],400);
+ assert.equal((await json('/api/chats',a.token,{isGroup:false,memberIds:[b.user.id,c.user.id]}))[0],400);
+ assert.equal((await json('/api/chats',a.token,{isGroup:true,memberIds:[{}]}))[0],400);
+ const [,afterChats]=await json('/api/chats',a.token,null,'GET');
+ assert.deepEqual(afterChats,beforeChats);
  const [sAB,ab]=await json('/api/chats',a.token,{memberIds:[b.user.id],isGroup:false});assert.equal(sAB,200);
  const [sBC,bc]=await json('/api/chats',b.token,{memberIds:[c.user.id],isGroup:false});assert.equal(sBC,200);
  const as=await connect(a.token),bs=await connect(b.token),cs=await connect(c.token);
@@ -65,10 +71,23 @@ try{
  const [histStatus,bcHist]=await json('/api/chats/'+bc.id+'/messages',b.token,null,'GET');assert.equal(histStatus,200);assert.equal(bcHist.length,0);
  const [h1,hist]=await json('/api/chats/'+ab.id+'/messages',a.token,null,'GET');assert.equal(h1,200);assert.equal(hist[0].content,'fixture one');
  assert.equal(hist.length,1);
+ // Concurrent toggles must preserve both users, including same emoji.
+ const reactionUrl='/api/chats/'+ab.id+'/messages/'+m.id+'/reactions';
+ const both=await Promise.all([json(reactionUrl,a.token,{emoji:'👍'}),json(reactionUrl,b.token,{emoji:'👍'})]);
+ assert(both.every(([status])=>status===200));
+ const [,reactHist]=await json('/api/chats/'+ab.id+'/messages',a.token,null,'GET');
+ assert.deepEqual(JSON.parse(reactHist[0].reactions)['👍'].sort(),[String(a.user.id),String(b.user.id)].sort());
+ assert.equal((await json(reactionUrl,c.token,{emoji:'🔥'}))[0],403);
  const [gs,group]=await json('/api/chats',a.token,{name:'Fixture',memberIds:[b.user.id,c.user.id],isGroup:true});assert.equal(gs,200);
  cs.emit('join_chat',group.id);
  let leaked=false; const leak=d=>{if(d.chat_id===group.id)leaked=true}; cs.on('new_message',leak);
  const [removed]=await json('/api/chats/'+group.id+'/members/'+c.user.id,a.token,null,'DELETE');assert.equal(removed,200);
+ // Invalid invite batch is all-or-nothing, removed account remains excluded.
+ const inviteUrl='/api/chats/'+group.id+'/members';
+ assert.equal((await json(inviteUrl,a.token,{userIds:[c.user.id,2147483647]}))[0],400);
+ const [,members]=await json(inviteUrl,a.token,null,'GET');
+ assert(!members.some(u=>u.id===c.user.id));
+ assert.equal((await json(inviteUrl,b.token,{userIds:[c.user.id]}))[0],403);
  const postRemoval=await ack(as,{chatId:group.id,content:'after removal',clientMessageId:randomUUID()});assert.equal(postRemoval.ok,true);
  const rejected=await ack(cs,{chatId:group.id,content:'unauthorized',clientMessageId:randomUUID()});assert.equal(rejected.ok,false);
  let typing=false; const watch=d=>{if(d.chatId===group.id && d.userId===c.user.id)typing=true};as.on('user_typing',watch);cs.emit('typing',{chatId:group.id});await delay(200);
@@ -81,5 +100,5 @@ try{
  for(let n=0;n<20;n++) assert.equal((await json('/api/auth/login',null,{login:'bad',password:[]}))[0],400);
  assert.equal((await json('/api/auth/login',null,{login:'bad',password:[]}))[0],429);
  assert((await fetch(base+'/health')).ok);
- console.log('PASS: production preflight, frontend, PostgreSQL, registration, malformed auth, generic failed login, concurrent auth capacity, JWT, Socket.IO chat, idempotent retry, current membership after removal, typing isolation, push validation, unauthorized history/replies, CORS, history/JWT after restart');
+ console.log('PASS: transactional create/invite, concurrent reaction toggle, production preflight, frontend, PostgreSQL, registration, malformed auth, generic failed login, concurrent auth capacity, JWT, Socket.IO chat, idempotent retry, current membership after removal, typing isolation, push validation, unauthorized history/replies, CORS, history/JWT after restart');
 }finally{sockets.forEach(s=>s.close());await stop()}

@@ -22,6 +22,8 @@ Do not test with real private conversations until the threat model and deploymen
   Use synthetic accounts, no automatic production deploy until acceptance.
 - [x] Auth request validation: strict usernames, 72-byte bcrypt ceiling for fresh accounts, same-cost dummy hash for missing users, bounded concurrent authentication and per-IP/global rate limiting (single-process).
 - [ ] Verify real proxy and rate limits on hosting; review push lifecycle, broader resource limits, dependency risks and CSP.
+- [x] Atomic chat creation and batch invites; strict member IDs and cardinality, transactional locked group cap; concurrent reaction persistence and unauthorized reaction rejection regression.
+- [ ] Verify ordered reaction updates and concurrent membership/deletion/reconnect on clients.
 - [ ] Mobile keyboard, safe-area, notification permissions, group changes and error UX on iPhone.
 - [ ] Design E2E separately with reviewed protocol, identity verification, device/key lifecycle,
   group membership rotation and explicit recovery policy; no fake lock icon or silent plaintext fallback.
