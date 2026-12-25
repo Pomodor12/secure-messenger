@@ -159,13 +159,8 @@ function decryptServer(encrypted, ivHex, tagHex) {
 // --- Database (PostgreSQL) ---
 app.get('/health', (req, res) => res.json({ status: 'ok' }));
 
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: process.env.PG_TLS_MODE === 'private-network' ? false
-    : process.env.PG_TLS_MODE === 'verify-full' || process.env.NODE_ENV === 'production'
-      ? { rejectUnauthorized: true, ...(process.env.PG_TLS_CA ? { ca: process.env.PG_TLS_CA } : {}) }
-      : false,
-});
+const { databaseConfig } = require('./database-config.cjs');
+const pool = new Pool(databaseConfig(process.env));
 
 async function initDB() {
   await pool.query(`

@@ -2,16 +2,7 @@
 
 function validate(env) {
   const errors = [];
-  let url;
-  try {
-    url = new URL(env.DATABASE_URL || '');
-    if (!['postgres:', 'postgresql:'].includes(url.protocol) || !url.hostname ||
-        !url.username || !url.password || url.pathname.length < 2) throw Error();
-    // Prevent node-postgres URL parameters from overriding the strict TLS object.
-    if ([...url.searchParams.keys()].some(k => /^ssl/i.test(k))) {
-      errors.push('Remove ssl* query parameters from DATABASE_URL; configure PG_TLS_MODE separately');
-    }
-  } catch { errors.push('DATABASE_URL must reference the intended PostgreSQL database'); }
+  try { require('./database-config.cjs').databaseConfig(env); } catch (e) { errors.push(e.message); }
   if (!env.JWT_SECRET || env.JWT_SECRET.length < 32 || env.JWT_SECRET === 'default_secret_change_me_in_production') {
     errors.push('JWT_SECRET must be a persistent secret of at least 32 characters');
   }

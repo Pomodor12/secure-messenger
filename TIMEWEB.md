@@ -7,7 +7,7 @@ This branch is for a controlled staging deployment, not a production security ce
 - Timeweb Cloud App Platform → create Dockerfile project → link this GitHub repository and the `timeweb-staging` branch → root directory `/`, Dockerfile `Dockerfile`, exposed port 3001.
 - Provision a separate PostgreSQL database or a verified isolated database on existing infrastructure. Do not reuse SampleFrog's database. App containers are replaceable; persist all data outside the application.
 - Configure runtime environment variables in Timeweb, never in the repository:
-  - `DATABASE_URL`: connection URI for the intended database with percent-encoded credentials; remove `ssl*` URI query parameters.
+  - `DATABASE_URL`: connection URI for the intended database with percent-encoded credentials; Neon Connect URLs with `sslmode=require&channel_binding=require` are accepted; the server normalizes these to explicit certificate verification and enables PostgreSQL SCRAM channel binding when offered. Other query options are rejected.
   - `PG_TLS_MODE=verify-full` (default), and `PG_TLS_CA`: provider CA PEM if needed. `private-network` is only for a verified private local network where non-TLS database connections are permitted.
   - `JWT_SECRET`: persistent strong key, 32+ characters.
   - `ENCRYPTION_KEY`: persistent 64 hex characters (32 bytes).

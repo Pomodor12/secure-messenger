@@ -8,4 +8,20 @@ assert(validate({}).length >= 5);
 assert(validate({...env, DATABASE_URL:env.DATABASE_URL+'?sslmode=disable'}).length);
 assert(validate({...env, ALLOWED_ORIGINS:'http://test.example'}).length);
 assert(validate({...env, ENCRYPTION_KEY:'bad'}).length);
-console.log('PASS production configuration checks (synthetic secrets)');
+const { databaseConfig }=require('./database-config.cjs');
+const {Client}=require('pg');
+const neonUrl='postgresql://test:dummy@ep-example.neon.tech/frogy?sslmode=require&channel_binding=require';
+const neonEnv={...env,DATABASE_URL:neonUrl};
+assert.deepEqual(validate(neonEnv),[]);
+const config=databaseConfig(neonEnv);
+assert.equal(config.connectionString,'postgresql://test:dummy@ep-example.neon.tech/frogy');
+assert.equal(config.ssl.rejectUnauthorized,true);
+assert.equal(config.enableChannelBinding,true);
+const client=new Client(config);
+assert.equal(client.connectionParameters.ssl.rejectUnauthorized,true);
+assert.equal(client.enableChannelBinding,true);
+for(const q of ['sslmode=disable','sslmode=no-verify','sslmode=require&sslmode=disable','ssl=false','sslrootcert=/tmp/file','host=other.test','channel_binding=disable']){
+ assert(validate({...env,DATABASE_URL:env.DATABASE_URL+'?'+q}).length);
+}
+assert(validate({...neonEnv,PG_TLS_MODE:'private-network'}).length);
+console.log('PASS production configuration and Neon URL/TLS checks (synthetic secrets)');
