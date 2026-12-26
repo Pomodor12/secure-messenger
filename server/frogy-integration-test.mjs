@@ -86,8 +86,10 @@ try{
  const reactionUrl='/api/chats/'+ab.id+'/messages/'+m.id+'/reactions';
  const both=await Promise.all([json(reactionUrl,a.token,{emoji:'👍'}),json(reactionUrl,b.token,{emoji:'👍'})]);
  assert(both.every(([status])=>status===200));
+ assert.deepEqual(both.map(([,r])=>r.reaction_revision).sort(),[1,2]);
  const [,reactHist]=await json('/api/chats/'+ab.id+'/messages',a.token,null,'GET');
  assert.deepEqual(JSON.parse(reactHist[0].reactions)['👍'].sort(),[String(a.user.id),String(b.user.id)].sort());
+ assert.equal(reactHist[0].reaction_revision,2);
  assert.equal((await json(reactionUrl,c.token,{emoji:'🔥'}))[0],403);
  const [gs,group]=await json('/api/chats',a.token,{name:'Fixture',memberIds:[b.user.id,c.user.id],isGroup:true});assert.equal(gs,200);
  cs.emit('join_chat',group.id);
@@ -107,7 +109,7 @@ try{
  const [badPush]=await json('/api/push/subscribe',a.token,{endpoint:'http://127.0.0.1/',p256dh:'abc',auth:'abc'});assert.equal(badPush,400);
  const deniedCors=await fetch(base+'/health',{headers:{Origin:'https://unexpected.example'}});assert(!deniedCors.headers.has('access-control-allow-origin'));
  sockets.forEach(s=>s.close());await stop();await start();
- const [h2,restored]=await json('/api/chats/'+ab.id+'/messages',a.token,null,'GET');assert.equal(h2,200);assert.equal(restored[0].content,'fixture one');
+ const [h2,restored]=await json('/api/chats/'+ab.id+'/messages',a.token,null,'GET');assert.equal(h2,200);assert.equal(restored[0].content,'fixture one');assert.equal(restored[0].reaction_revision,2);
  for(let n=0;n<20;n++) assert.equal((await json('/api/auth/login',null,{login:'bad',password:[]}))[0],400);
  assert.equal((await json('/api/auth/login',null,{login:'bad',password:[]}))[0],429);
  assert((await fetch(base+'/health')).ok);

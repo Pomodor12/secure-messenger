@@ -290,14 +290,17 @@ export default function ChatList() {
       {selectedChat ? (
         <div className="flex-1">
           <ChatView
+            key={`${user.id}:${selectedChat.id}`}
             chat={selectedChat}
             onBack={() => { setSelectedChat(null); setActiveChatId(null); }}
             onShowProfile={(uid) => setViewProfileUserId(uid)}
             onChatUpdated={(chatId, action, data) => {
               if (action === 'deleted') {
                 setChats(prev => prev.filter(c => c.id !== chatId));
-                setSelectedChat(null);
-                setActiveChatId(null);
+                if (selectedChat?.id === chatId) {
+                  setSelectedChat(null);
+                  setActiveChatId(null);
+                }
               } else if (action === 'renamed') {
                 setChats(prev => prev.map(c => c.id === chatId ? { ...c, name: data } : c));
                 setSelectedChat(prev => prev?.id === chatId ? { ...prev, name: data } : prev);

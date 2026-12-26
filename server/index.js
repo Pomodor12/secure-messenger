@@ -243,6 +243,7 @@ async function initDB() {
     console.error('Migration error:', e.message);
   }
 
+  await pool.query('ALTER TABLE messages ADD COLUMN IF NOT EXISTS reaction_revision INTEGER NOT NULL DEFAULT 0');
   await pool.query('ALTER TABLE messages ADD COLUMN IF NOT EXISTS client_message_id UUID');
   await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS messages_client_id ON messages(chat_id, user_id, client_message_id)');
   await pool.query('CREATE INDEX IF NOT EXISTS messages_chat_created ON messages(chat_id, created_at DESC, id DESC)');
@@ -787,7 +788,7 @@ app.get('/api/chats/:chatId/messages', authenticateToken, requireChatMember, asy
   try {
     let query = `
       SELECT m.id, m.chat_id, m.user_id, m.content, m.content_encrypted, m.content_iv, m.content_tag,
-             m.encrypted_content, m.iv, m.message_type, m.reply_to, m.reactions, m.created_at,
+             m.encrypted_content, m.iv, m.message_type, m.reply_to, m.reactions, m.reaction_revision, m.created_at,
              u.username, u.emoji,
              rm.content AS reply_content, ru.username AS reply_username
       FROM messages m
@@ -884,12 +885,12 @@ app.post('/api/chats/:chatId/messages/:messageId/reactions', authenticateToken, 
       const old=Array.isArray(reactions[emoji])?reactions[emoji].map(String):[];
       const next=old.includes(userId)?old.filter(id=>id!==userId):[...old,userId];
       if (next.length) reactions[emoji]=next; else delete reactions[emoji];
-      await db.query('UPDATE messages SET reactions=$1 WHERE id=$2 AND chat_id=$3',[JSON.stringify(reactions),messageId,chatId]);
-      return {status:200,reactions};
+      const {rows:[updated]} = await db.query('UPDATE messages SET reactions=$1, reaction_revision=reaction_revision+1 WHERE id=$2 AND chat_id=$3 RETURNING reaction_revision',[JSON.stringify(reactions),messageId,chatId]);
+      return {status:200,reactions,reaction_revision:updated.reaction_revision};
     });
     if (result.status!==200) return res.status(result.status).json({error:result.error});
-    await emitToMembers(chatId,'reaction_updated',{chatId,messageId,reactions:result.reactions});
-    res.json({reactions:result.reactions});
+    await emitToMembers(chatId,'reaction_updated',{chatId,messageId,reactions:result.reactions,reaction_revision:result.reaction_revision});
+    res.json({reactions:result.reactions,reaction_revision:result.reaction_revision});
   } catch (err) {
     res.status(500).json({ error: 'Ошибка сервера' });
   }
@@ -1016,7 +1017,7 @@ io.on('connection', (socket) => {
       emitToUsers(recipients, 'new_message', {
         id: message.id, chat_id: message.chat_id, user_id: message.user_id,
         message_type: message.message_type, reply_to: message.reply_to,
-        reactions: message.reactions, created_at: message.created_at,
+        reactions: message.reactions, reaction_revision: message.reaction_revision, created_at: message.created_at,
         content,
         username: user.username,
         emoji: user.emoji,

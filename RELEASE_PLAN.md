@@ -23,7 +23,8 @@ Do not test with real private conversations until the threat model and deploymen
 - [x] Auth request validation: strict usernames, 72-byte bcrypt ceiling for fresh accounts, same-cost dummy hash for missing users, bounded concurrent authentication and per-IP/global rate limiting (single-process).
 - [ ] Verify real proxy and rate limits on hosting; review push lifecycle, broader resource limits, dependency risks.
 - [x] Atomic chat creation and batch invites; strict member IDs and cardinality, transactional locked group cap; concurrent reaction persistence and unauthorized reaction rejection regression.
-- [ ] Verify ordered reaction updates and concurrent membership/deletion/reconnect on clients.
+- [x] Persistent reaction revisions, stale/late reaction and history merge unit tests, remount ChatView per account/chat.
+- [ ] Verify real-browser reconnect, concurrent membership/deletion and account switching (not covered by state-unit and server tests).
 - [x] Compile Tailwind into local CSS at build time; remove external script and unsafe-inline/unsafe-eval script permissions; test served CSP, local assets and responsive/theme utility CSS.
 - [ ] Real-browser CSP/visual regression (desktop and iPhone); dynamic inline styles still allowed.
 - [ ] Mobile keyboard, safe-area, notification permissions, group changes and error UX on iPhone.
@@ -36,6 +37,7 @@ Install dependencies in client and server with npm ci, then:
 `npm --prefix client run build`
 `node server/deploy-preflight.test.cjs`
 `node server/push-policy.test.cjs`
+`node client/src/utils/messageState.test.cjs`
 `FROGY_TEST_DISPOSABLE=yes FROGY_TEST_DATABASE_URL=<local disposable PostgreSQL URI> node server/frogy-integration-test.mjs`
 The integration test writes synthetic accounts/chats to a disposable database. Do not use a production
 database or a remote database address. The test only makes requests to loopback.

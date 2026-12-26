@@ -7,6 +7,8 @@ import { compressImage, sanitizeInput } from '../utils/helpers';
 import ChatSettings from './ChatSettings';
 import PigeonLogo from './PigeonLogo';
 import PigeonSendIcon from './PigeonSendIcon';
+import messageState from '../utils/messageState.cjs';
+const { withReaction, mergeHistory, updateMap } = messageState;
 
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
 
@@ -107,6 +109,7 @@ export default function ChatView({ chat, onBack, onShowProfile, onChatUpdated })
   const typingTimeoutRef = useRef(null);
   const fileInputRef = useRef(null);
   const attemptRef = useRef(null);
+  const syncRef = useRef({deleted:new Set(),updates:new Map(),received:new Map(),sequence:0});
   const [sendError, setSendError] = useState('');
 
   useEffect(() => {
@@ -114,6 +117,9 @@ export default function ChatView({ chat, onBack, onShowProfile, onChatUpdated })
     let active = true;
     const controller = new AbortController();
     const id = chat.id;
+    let generation = 0;
+    const sync = {deleted:new Set(),updates:new Map(),received:new Map(),sequence:0};
+    syncRef.current=sync;
     setMessages([]);
     setLoading(true);
     setSendError('');
@@ -123,26 +129,24 @@ export default function ChatView({ chat, onBack, onShowProfile, onChatUpdated })
     setReactionPickerMsgId(null);
     attemptRef.current = null;
     async function refresh() {
+      const request=++generation;
+      const startSequence=sync.sequence;
       try {
         const res = await fetch(`${API_URL}/api/chats/${id}/messages`, {
           headers: { Authorization: `Bearer ${token}` }, signal: controller.signal
         });
-        if (!active) return;
+        if (!active || request!==generation) return;
         if (res.status === 403 || res.status === 404) {
           setMessages([]); onChatUpdated?.(id,'deleted'); return;
         }
         if (!res.ok) throw new Error('Не удалось загрузить сообщения');
         const data = await res.json();
-        if (!active || !Array.isArray(data)) return;
-        // A message may arrive by socket between request and response.
-        setMessages(prev=>{
-          const byId = new Map(data.map(m=>[m.id,m]));
-          for (const m of prev) if (!byId.has(m.id) && m.chat_id===id && m.id>Math.max(0,...data.map(x=>x.id))) byId.set(m.id,m);
-          return [...byId.values()].sort((a,b)=>a.id-b.id);
-        });
+        if (!active || request!==generation || !Array.isArray(data)) return;
+        const recentIds=new Set([...sync.received].filter(([,seq])=>seq>startSequence).map(([id])=>id));
+        setMessages(prev=>mergeHistory(prev,data,id,sync.deleted,sync.updates,recentIds));
       } catch (e) {
-        if (active && e.name!=='AbortError') setSendError('Не удалось загрузить сообщения. Проверьте соединение.');
-      } finally { if (active) setLoading(false); }
+        if (active && request===generation && e.name!=='AbortError') setSendError('Не удалось загрузить сообщения. Проверьте соединение.');
+      } finally { if (active && request===generation) setLoading(false); }
     }
     refresh();
     socket?.on('connect', refresh);
@@ -153,25 +157,32 @@ export default function ChatView({ chat, onBack, onShowProfile, onChatUpdated })
     if (socket && chat) {
       socket.emit('join_chat', chat.id);
       const handleMessage = async (message) => {
-        if (message.chat_id === chat.id) {
+        if (message.chat_id === chat.id && !syncRef.current.deleted.has(message.id)) {
+          const sync=syncRef.current;sync.received.set(message.id,++sync.sequence);
           setMessages((prev) => {
             if (prev.some((m) => m.id === message.id)) return prev;
-            return [...prev, message];
+            return [...prev, withReaction(message,syncRef.current.updates.get(message.id))].sort((a,b)=>a.id-b.id);
           });
         }
       };
 
       const handleDelete = ({ chatId, messageId }) => {
-        if (chatId === chat.id) setMessages(prev => prev.filter(m => m.id !== messageId));
+        if (chatId === chat.id) {
+          syncRef.current.deleted.add(messageId);
+          syncRef.current.updates.delete(messageId);
+          setMessages(prev => prev.filter(m => m.id !== messageId));
+        }
       };
 
       const handleChatDeleted = ({ chatId }) => { onChatUpdated?.(chatId, 'deleted'); };
       const handleChatRenamed = ({ chatId, name }) => { onChatUpdated?.(chatId, 'renamed', name); };
       const handleMemberRemoved = ({ chatId, userId }) => { if (userId === user.id) onChatUpdated?.(chatId, 'deleted'); };
 
-      const handleReactionUpdate = ({ chatId: cId, messageId, reactions }) => {
-        if (cId === chat.id) {
-          setMessages(prev => prev.map(m => m.id === messageId ? { ...m, reactions } : m));
+      const handleReactionUpdate = ({ chatId: cId, messageId, reactions, reaction_revision }) => {
+        if (cId === chat.id && !syncRef.current.deleted.has(messageId)) {
+          const update={reactions,reaction_revision};
+          updateMap(syncRef.current.updates,messageId,update);
+          setMessages(prev => prev.map(m => m.id === messageId ? withReaction(m,update) : m));
         }
       };
 
@@ -255,12 +266,16 @@ export default function ChatView({ chat, onBack, onShowProfile, onChatUpdated })
   const handleReaction = async (messageId, emoji) => {
     setReactionPickerMsgId(null);
     try {
-      await fetch(`${API_URL}/api/chats/${chat.id}/messages/${messageId}/reactions`, {
+      const res = await fetch(`${API_URL}/api/chats/${chat.id}/messages/${messageId}/reactions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ emoji })
       });
-    } catch (e) { console.error('Reaction error:', e); }
+      if (!res.ok) throw Error('Реакция не сохранена');
+      const update=await res.json();
+      updateMap(syncRef.current.updates,messageId,update);
+      setMessages(prev=>prev.map(m=>m.id===messageId?withReaction(m,update):m));
+    } catch (e) { setSendError('Не удалось сохранить реакцию.'); }
   };
 
   const handleTyping = () => {
@@ -279,7 +294,7 @@ export default function ChatView({ chat, onBack, onShowProfile, onChatUpdated })
     try {
       const parsed = typeof reactions === 'string' ? JSON.parse(reactions) : reactions;
       return Object.entries(parsed).map(([emoji, userIds]) => ({
-        emoji, count: userIds.length, me: userIds.includes(user.id)
+        emoji, count: userIds.length, me: userIds.map(String).includes(String(user.id))
       }));
     } catch (e) { return []; }
   };
