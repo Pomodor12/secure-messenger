@@ -30,6 +30,8 @@ Do not test with real private conversations until the threat model and deploymen
 - [ ] Mobile keyboard, safe-area, notification permissions, group changes and error UX on iPhone.
 - [ ] Design E2E separately with reviewed protocol, identity verification, device/key lifecycle,
   group membership rotation and explicit recovery policy; no fake lock icon or silent plaintext fallback.
+- [x] Independent backup wrapper and restore runbook; synthetic pg_dump fixture plus actual CMS encryption, tamper rejection and failed-pipeline tests.
+- [ ] Real PostgreSQL archive backup/restore to an empty isolated target; owner-approved protected location and private key recovery.
 - [ ] Publish verified test URL to the owner, then await review before claiming a stable release.
 
 ## Local checks
@@ -38,6 +40,7 @@ Install dependencies in client and server with npm ci, then:
 `node server/deploy-preflight.test.cjs`
 `node server/push-policy.test.cjs`
 `node client/src/utils/messageState.test.cjs`
+`bash scripts/backup-frogy.test.sh`
 `FROGY_TEST_DISPOSABLE=yes FROGY_TEST_DATABASE_URL=<local disposable PostgreSQL URI> node server/frogy-integration-test.mjs`
 The integration test writes synthetic accounts/chats to a disposable database. Do not use a production
 database or a remote database address. The test only makes requests to loopback.

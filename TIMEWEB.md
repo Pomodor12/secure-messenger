@@ -18,6 +18,25 @@ This branch is for a controlled staging deployment, not a production security ce
 - Verify HTTPS, /health, two synthetic users, direct and group messages, membership changes, history after redeploy, and mobile PWA + push on the target domain.
 - Do not enable automatic production deploy until acceptance. Do not change SampleFrog, its service ports or database.
 
+## Reusing the existing Timeweb tariff
+
+The owner selected an independent Neon Free PostgreSQL database for a clean installation.
+If the existing Dockerfile app has available RAM/CPU, Timeweb App Platform
+[stands](https://timeweb.cloud/docs/apps/stands) provide an independent test URL
+at no extra stand fee on the same VM. Select the isolated SampleFrog
+`frogy-timeweb` adapter branch and its verified commit, not the bot branch.
+Use only stand-specific variables; preserve the main bot and its keys.
+Once the stand URL is assigned, set `ALLOWED_ORIGINS` to its exact HTTPS origin
+and redeploy before login testing. Do not inherit the bot token. The existing
+1 GB machine's ability to run both apps/builds is not verified; do not upgrade
+or clone to a paid service without the owner's approval. If there is not enough
+capacity, the owner already authorized switching the bot service after safely
+preserving its original configuration.
+
+Verify history after a redeploy using synthetic accounts. Before real users,
+follow the [backup/restore runbook](BACKUP.md) and test an independent encrypted
+backup with a disposable restore target.
+
 ## Existing data migration
 
 Determine whether an old Railway service or another host is active. If existing data needs transfer, first save a consistent PostgreSQL backup to protected storage, keep the old service live while staging the restored database, preserve `ENCRYPTION_KEY`, `JWT_SECRET`, VAPID keys, verify counts and a test conversation, then perform a controlled write freeze/final backup/cutover. Keep rollback available. Browser keys and Web Push subscriptions are origin-bound; moving domains can require re-login, reinstall/resubscribe, and careful migration of any client keys. Never wipe the old database before verified migration.
