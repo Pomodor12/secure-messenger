@@ -34,7 +34,18 @@ async function reg(username){const [s,d]=await json('/api/auth/register',null,{u
 async function connect(token){const s=io(base,{auth:{token},transports:['websocket'],extraHeaders:{Origin:'https://test.example'}});sockets.push(s);await new Promise((resolve,reject)=>{const t=setTimeout(()=>reject(Error('socket timeout')),5000);s.once('connect',()=>{clearTimeout(t);resolve()});s.once('connect_error',e=>{clearTimeout(t);reject(e)});});return s}
 try{
  await start();
- const home=await fetch(base);assert(home.ok && (await home.text()).includes('FROGy'));
+ const home=await fetch(base),html=await home.text();
+ assert(home.ok && html.includes('FROGy'));
+ const csp=home.headers.get('content-security-policy');
+ assert(csp.includes("script-src 'self';") && csp.includes("script-src-attr 'none'"));
+ assert(!csp.includes('unsafe-eval') && !csp.includes('cdn.tailwindcss.com'));
+ assert(!html.includes('cdn.tailwindcss.com') && !/<script>(.*?)<\/script>/is.test(html));
+ const cssPath=html.match(/<link href="(\/static\/css\/[^"]+)" rel="stylesheet"/)?.[1];
+ assert(cssPath,'Expected locally compiled CSS');
+ const cssRes=await fetch(base+cssPath),css=await cssRes.text();
+ assert(cssRes.ok && cssRes.headers.get('content-type').includes('text/css'));
+ for(const marker of ['.bg-primary-600','.bg-dark-950','.h-dvh','.animate-slide-in']) assert(css.includes(marker),marker);
+
  const suffix=randomUUID().slice(0,8);
  const [a,b,c]=await Promise.all(['alice_test','bob_test','carol_test'].map(name=>reg(name+'_'+suffix)));
  // Invalid types and bcrypt's UTF-8 limit must fail before expensive hashing.
